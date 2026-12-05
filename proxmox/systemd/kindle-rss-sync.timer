@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Miniflux <-> Kindle 2-way sync every 3 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=3min
+Unit=kindle-rss-sync.service
+
+[Install]
+WantedBy=timers.target

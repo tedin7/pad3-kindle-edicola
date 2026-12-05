@@ -1,0 +1,68 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -u
+INTERVAL=${TMUX_AUTOSAVE_INTERVAL:-600}
+SAVE_SCRIPT="$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh"
+RES_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect"
+SAFE_DIR="$RES_DIR/safe"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux"
+LOG_FILE="$STATE_DIR/autosave.log"
+PID_FILE="$STATE_DIR/autosave.pid"
+FP_FILE="$STATE_DIR/last-fingerprint"
+WAIT_PID=""
+mkdir -p "$SAFE_DIR" "$STATE_DIR"
+# The kernel releases this lock when the process exits. Never unlink its inode.
+exec 9>"$STATE_DIR/autosave.flock"
+flock -n 9 || exit 0
+printf '%s\n' "$$" > "$PID_FILE"
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE"; }
+cleanup() {
+    if [[ -n "$WAIT_PID" ]]; then
+        kill "$WAIT_PID" 2>/dev/null || true
+        wait "$WAIT_PID" 2>/dev/null || true
+    fi
+    if [[ "$(cat "$PID_FILE" 2>/dev/null)" = "$$" ]]; then
+        rm -f "$PID_FILE"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 0' INT TERM
+pause_loop() {
+    sleep "$1" &
+    WAIT_PID=$!
+    wait "$WAIT_PID" || true
+    WAIT_PID=""
+}
+tmux_fingerprint() {
+    tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}:#{pane_current_command}:#{pane_current_path}:#{history_size}:#{cursor_y}:#{cursor_x}' 2>/dev/null
+}
+log "autosave loop started pid=$$ (flock singleton, interval=${INTERVAL}s, change-gated)"
+while tmux has-session 2>/dev/null; do
+    if [[ -e "$STATE_DIR/restore-in-progress" ]]; then
+        pause_loop 5
+        continue
+    fi
+    CUR_FP="$(tmux_fingerprint || true)"
+    PREV_FP="$(cat "$FP_FILE" 2>/dev/null || true)"
+    if [[ -n "$CUR_FP" && "$CUR_FP" = "$PREV_FP" && -s "$SAFE_DIR/last-good.txt" ]]; then
+        pause_loop "$INTERVAL"
+        continue
+    fi
+    if "$SAVE_SCRIPT" quiet >/dev/null 2>&1; then
+        LATEST="$(readlink -f "$RES_DIR/last" 2>/dev/null || true)"
+        if [[ -n "$LATEST" && -s "$LATEST" ]] && grep -q $'^window\t' "$LATEST"; then
+            cp -f "$LATEST" "$SAFE_DIR/last-good.txt"
+            if [[ -s "$RES_DIR/pane_contents.tar.gz" ]]; then
+                cp -f "$RES_DIR/pane_contents.tar.gz" "$SAFE_DIR/pane_contents-last-good.tar.gz"
+            fi
+            printf '%s\n' "$LATEST" > "$SAFE_DIR/last-good-source"
+            [[ -n "$CUR_FP" ]] && printf '%s' "$CUR_FP" > "$FP_FILE"
+            log "saved $(basename "$LATEST")"
+        else
+            log 'WARNING invalid snapshot; last-good preserved'
+        fi
+    else
+        log 'ERROR resurrect save failed; last-good preserved'
+    fi
+    pause_loop "$INTERVAL"
+done
+log 'tmux server disappeared; autosave loop stopped'

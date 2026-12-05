@@ -1,0 +1,240 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Watcher host: mantiene server X e Antigravity full screen pronti per Termux:X11.
+# Eseguito dal server tmux Termux; ottimizzato per zero-fork idle (basso consumo).
+set -u
+PREFIX=${PAD3_HX_PREFIX:-/data/data/com.termux/files/usr}
+HOST_HOME=${PAD3_HX_HOME:-/data/data/com.termux/files/home}
+LAUNCHER=${PAD3_ANTIGRAVITY_LAUNCHER:-$PREFIX/bin/pad3-antigravity}
+LOG=${PAD3_ANTIGRAVITY_LOG:-$HOST_HOME/pad3-lab/antigravity-app.log}
+PIDFILE=${PAD3_ANTIGRAVITY_PIDFILE:-$HOST_HOME/pad3-lab/pad3-antigravity.pid}
+DISPLAY_NUM=${PAD3_ANTIGRAVITY_DISPLAY:-:1}
+X_SOCK="$PREFIX/tmp/.X11-unix/X${DISPLAY_NUM#:}"
+STATE_DIR=${PAD3_ANTIGRAVITY_STATE_DIR:-$HOST_HOME/.local/state/pad3-antigravity}
+MAINT=${PAD3_ANTIGRAVITY_MAINTENANCE:-$STATE_DIR/maintenance}
+STATE=${PAD3_WATCH_STATE:-$STATE_DIR/watcher-state}
+STOPFILE=${PAD3_WATCH_STOPFILE:-$STATE_DIR/watcher-stopped}
+
+MAX_RESTARTS=${PAD3_WATCH_MAX_RESTARTS:-5}
+WINDOW=${PAD3_WATCH_WINDOW:-600}
+INTERVAL=${PAD3_WATCH_INTERVAL:-30}
+BACKOFF_BASE=${PAD3_WATCH_BACKOFF_BASE:-3}
+BACKOFF_MAX=${PAD3_WATCH_BACKOFF_MAX:-60}
+LOG_MAX=${PAD3_WATCH_LOG_MAX:-5242880}
+LOG_KEEP=${PAD3_WATCH_LOG_KEEP:-3}
+ONESHOT=${PAD3_WATCH_ONESHOT:-0}
+ROTATE_EVERY=${PAD3_WATCH_ROTATE_EVERY:-20}
+SLEEP_FIFO="$STATE_DIR/.watcher-sleep.fifo"
+
+SED=$(command -v sed 2>/dev/null || echo "$PREFIX/bin/sed")
+DATE_BIN=$(command -v date 2>/dev/null || echo "$PREFIX/bin/date")
+
+REDACT_SED='s/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/-]{8,}/\1[REDACTED]/g;s/\b(sk|rk|pk)-[A-Za-z0-9_-]{12,}/[REDACTED-KEY]/g;s/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/[REDACTED-JWT]/g;s/([Aa]uthorization["=:[:space:]]+)[^[:space:]"]+/\1[REDACTED]/g;s/(([Aa]ccess|[Rr]efresh|[Ii]d|[Ss]ession|[Aa]uth)[_-]?[Tt]oken["=:[:space:]]+)[A-Za-z0-9._+\/=-]{8,}/\1[REDACTED]/g;s/((api[_-]?key|apikey|password|passwd|secret)["=:[:space:]]+)[^[:space:]"]{4,}/\1[REDACTED]/g;s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[REDACTED-EMAIL]/g'
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
+[ -f "$LOG" ] || { : >"$LOG" 2>/dev/null || true; }
+chmod 600 "$LOG" 2>/dev/null || true
+
+log_msg() {
+    printf '[%s] watcher: %s\n' "$("$DATE_BIN" -u +%FT%TZ)" "$*" >>"$LOG" 2>/dev/null || true
+}
+
+say() { printf 'watcher: %s\n' "$*" >&2; }
+
+redact_file() {
+    [ -s "$1" ] || return 0
+    if [ -x "$SED" ]; then
+        "$SED" -E "$REDACT_SED" "$1" >>"$LOG" 2>/dev/null || cat "$1" >>"$LOG" 2>/dev/null || true
+    else
+        cat "$1" >>"$LOG" 2>/dev/null || true
+    fi
+}
+
+rotate_log() {
+    [ -f "$LOG" ] || return 0
+    local size i
+    size=$(wc -c <"$LOG" 2>/dev/null || echo 0)
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    [ "$size" -ge "$LOG_MAX" ] || return 0
+    i=$((LOG_KEEP - 1))
+    while [ "$i" -ge 1 ]; do
+        if [ -f "$LOG.$i" ]; then
+            mv -f "$LOG.$i" "$LOG.$((i + 1))" 2>/dev/null || true
+        fi
+        i=$((i - 1))
+    done
+    if cp -p "$LOG" "$LOG.1" 2>/dev/null; then
+        : >"$LOG"
+        chmod 600 "$LOG" 2>/dev/null || true
+        log_msg "log ruotato ($size byte) -> $LOG.1, tenuti $LOG_KEEP file"
+    fi
+}
+
+prune_restarts() {
+    [ -s "$STATE" ] || return 0
+    local now
+    now=$("$DATE_BIN" +%s)
+    awk -v now="$now" -v w="$WINDOW" 'NF && (now - $1) <= w' "$STATE" >"$STATE.tmp" 2>/dev/null \
+        && mv -f "$STATE.tmp" "$STATE" 2>/dev/null || rm -f "$STATE.tmp" 2>/dev/null
+}
+
+count_restarts() {
+    [ -s "$STATE" ] || { printf '0'; return 0; }
+    local n
+    n=$(grep -c . "$STATE" 2>/dev/null | head -1)
+    case "$n" in ''|*[!0-9]*) n=0 ;; esac
+    printf '%s' "$n"
+}
+
+record_restart() {
+    "$DATE_BIN" +%s >>"$STATE" 2>/dev/null || true
+}
+
+backoff_sleep() {
+    local n=$1 d=$BACKOFF_BASE i=1
+    while [ "$i" -lt "$n" ] && [ "$d" -lt "$BACKOFF_MAX" ]; do
+        d=$((d * 2))
+        i=$((i + 1))
+    done
+    [ "$d" -gt "$BACKOFF_MAX" ] && d=$BACKOFF_MAX
+    [ "$d" -gt 0 ] && sleep "$d"
+}
+
+stop_for_limit() {
+    local n=$1 reason=$2
+    {
+        printf 'ts=%s reason=%s count=%s window=%s\n' \
+            "$("$DATE_BIN" -u +%FT%TZ)" "$reason" "$n" "$WINDOW"
+    } >"$STOPFILE" 2>/dev/null || true
+    log_msg "STOP: $n riavvii in ${WINDOW}s (max $MAX_RESTARTS), motivo=$reason; limite raggiunto"
+    say "STOP: $n riavvii in ${WINDOW}s (max $MAX_RESTARTS); vedi $LOG"
+    [ "$ONESHOT" = 1 ] && exit 1
+    log_msg "pausa limitatore: ripresa automatica entro ${WINDOW}s"
+    while :; do
+        sleep 5
+        prune_restarts
+        [ "$(count_restarts)" -lt "$MAX_RESTARTS" ] && break
+    done
+    rm -f "$STOPFILE"
+    log_msg "pausa terminata: riprendo i tentativi"
+}
+
+# Zero-fork sleep using a persistent FIFO + bash builtin `read -t`.
+init_sleep_fifo() {
+    [ -p "$SLEEP_FIFO" ] || mkfifo -m 600 "$SLEEP_FIFO" 2>/dev/null || return 1
+    exec 8<>"$SLEEP_FIFO" 2>/dev/null || return 1
+    return 0
+}
+HAS_FIFO_SLEEP=0
+init_sleep_fifo && HAS_FIFO_SLEEP=1
+
+idle_sleep() {
+    if [ "$HAS_FIFO_SLEEP" = 1 ]; then
+        read -r -t "$1" -u 8 || true
+    else
+        sleep "$1"
+    fi
+}
+
+# Zero-fork fast liveness check (sets FAST_PID on success).
+fast_app_alive() {
+    FAST_PID=""
+    [ -S "$X_SOCK" ] || return 1
+    [ -r "$PIDFILE" ] || return 1
+    local pid=""
+    read -r pid <"$PIDFILE" 2>/dev/null || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -d "/proc/$pid" ] || return 1
+    FAST_PID="$pid"
+    return 0
+}
+
+if [ ! -x "$LAUNCHER" ]; then
+    log_msg "launcher non eseguibile: $LAUNCHER"
+    say "launcher non eseguibile: $LAUNCHER"
+    exit 1
+fi
+
+log_msg "watcher avviato (max $MAX_RESTARTS riavvii in ${WINDOW}s, interval ${INTERVAL}s, pausa $MAINT)"
+rm -f "$STOPFILE" 2>/dev/null || true
+
+tick=0
+last_ok_pid=""
+maint_logged=0
+
+while :; do
+    if [ $((tick % ROTATE_EVERY)) -eq 0 ]; then
+        rotate_log
+    fi
+    tick=$((tick + 1))
+
+    if [ -f "$MAINT" ]; then
+        if [ "$maint_logged" != 1 ]; then
+            log_msg "manutenzione attiva ($MAINT): in pausa, nessun avvio/riavvio"
+            say "manutenzione attiva: in pausa"
+            maint_logged=1
+        fi
+        [ "$ONESHOT" = 1 ] && break
+        idle_sleep "$INTERVAL"
+        continue
+    fi
+    maint_logged=0
+
+    # Fast path: if X socket and tracked app PID are alive, avoid forking launcher/xdotool!
+    if fast_app_alive && [ -n "$last_ok_pid" ] && [ "$FAST_PID" = "$last_ok_pid" ]; then
+        [ "$ONESHOT" = 1 ] && break
+        idle_sleep "$INTERVAL"
+        continue
+    fi
+
+    prune_restarts
+    running=0
+    if "$LAUNCHER" status --quiet >/dev/null 2>&1; then
+        running=1
+    fi
+
+    if [ "$running" -eq 0 ] && [ "$(count_restarts)" -ge "$MAX_RESTARTS" ]; then
+        stop_for_limit "$(count_restarts)" "prima-del-riavvio"
+    fi
+
+    out=""
+    out=$(mktemp "${TMPDIR:-/tmp}/pad3-ag-watch.XXXXXX" 2>/dev/null) || out=""
+    if [ -n "$out" ]; then
+        "$LAUNCHER" start >"$out" 2>&1
+        rc=$?
+        redact_file "$out"
+        rm -f "$out" 2>/dev/null || true
+    else
+        "$LAUNCHER" start >>"$LOG" 2>&1
+        rc=$?
+    fi
+
+    if [ "$rc" -eq 0 ]; then
+        if fast_app_alive; then
+            last_ok_pid="$FAST_PID"
+        else
+            last_ok_pid=""
+        fi
+        if [ "$running" -eq 0 ]; then
+            record_restart
+            n=$(count_restarts)
+            log_msg "app avviata (riavvio $n/$MAX_RESTARTS nella finestra ${WINDOW}s)"
+            backoff_sleep "$n"
+        else
+            idle_sleep "$INTERVAL"
+        fi
+    else
+        last_ok_pid=""
+        record_restart
+        n=$(count_restarts)
+        log_msg "start fallito (tentativo $n/$MAX_RESTARTS)"
+        if [ "$n" -ge "$MAX_RESTARTS" ]; then
+            stop_for_limit "$n" "start-fallito"
+        fi
+        backoff_sleep "$n"
+    fi
+
+    [ "$ONESHOT" = 1 ] && break
+done
+
+exit 0

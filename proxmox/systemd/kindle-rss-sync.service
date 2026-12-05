@@ -1,0 +1,9 @@
+[Unit]
+Description=Bidirectional Miniflux <-> Kindle (KOReader) EPUB sync
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/kindle/venv/bin/python /srv/kindle/kindle_rss_sync.py
+TimeoutStartSec=900
+Nice=10

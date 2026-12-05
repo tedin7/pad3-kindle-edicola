@@ -1,0 +1,23 @@
+# Secrets & runtime credentials (NEVER commit)
+*.env
+!*.env.example
+*token*
+*password*
+*secret*
+*_ed25519
+*.key
+*.pem
+
+# Databases, caches & runtime state
+*.sqlite3
+*.db
+*.log
+*.pid
+*.lock
+pgdata/
+venv/
+__pycache__/
+*.pyc
+digests/
+saved/
+annotations/

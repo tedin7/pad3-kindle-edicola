@@ -1,0 +1,78 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Runner host: avvia Antigravity desktop app in un PRoot minimale (solo app).
+# Eseguito dal server tmux Termux, quindi fuori dal ptrace di PRoot (TracerPid 0).
+#
+# Profili: il launcher puo' passare
+#   PAD3_PROFILE_NAME  (solo per il log)
+#   PAD3_APP_ENV       (assegnazioni KEY=VAL separate da spazio, aggiunte a env -i)
+# Le variabili non valide vengono scartate con un avviso.
+set -u
+PREFIX=/data/data/com.termux/files/usr
+HOST_HOME=/data/data/com.termux/files/home
+ROOTFS=$PREFIX/var/lib/proot-distro/containers/debian/rootfs
+SYSDATA=$PREFIX/var/lib/proot-distro/containers/debian/sysdata
+LOADER=/data/data/com.termux/files/applib/libproot-loader.so
+LINKER=/system/bin/linker64
+PROOT=$HOST_HOME/pad3-lab/sysvipc-80/proot-fixed
+PIDFILE=$HOST_HOME/pad3-lab/pad3-antigravity.pid
+DISPLAY_NUM=${PAD3_ANTIGRAVITY_DISPLAY:-:1}
+SCRATCH=$HOST_HOME/pad3-lab/tmp-antigravity-$$
+mkdir -p "$SCRATCH"
+echo $$ > "$PIDFILE"
+unset LD_PRELOAD TERMUX_EXEC__PROC_SELF_EXE PROOT_DONT_SHARE_LIBANDROID_SHMEM
+export PROOT_LOADER=$LOADER PROOT_TMP_DIR=$SCRATCH
+
+# Backend di rendering: "software" (default) o "gpu" (ANGLE->Vulkan->Turnip)
+RENDER=${PAD3_RENDER:-software}
+
+# Ambiente extra richiesto dal profilo attivo: whitelist rigida, niente injection.
+app_env=""
+if [ -n "${PAD3_APP_ENV:-}" ]; then
+  for kv in $PAD3_APP_ENV; do
+    case "$kv" in
+      *=*) ;;
+      *) echo "runner: variabile di profilo ignorata: $kv" >&2; continue ;;
+    esac
+    case "${kv%%=*}" in
+      ''|*[!A-Za-z0-9_]*) echo "runner: nome variabile non valido: ${kv%%=*}" >&2; continue ;;
+      [!A-Za-z_]*) echo "runner: nome variabile non valido: ${kv%%=*}" >&2; continue ;;
+    esac
+    case "${kv#*=}" in
+      *[!A-Za-z0-9_./:+-]*) echo "runner: valore variabile non valido: ${kv%%=*}" >&2; continue ;;
+    esac
+    app_env="$app_env $kv"
+    [ "${kv%%=*}" != PAD3_RENDER ] || RENDER=${kv#*=}
+  done
+fi
+
+GPU_ENV=""; GPU_FLAGS=""
+if [ "$RENDER" = gpu ]; then
+  GPU_ENV="MESA_VK_WSI_DEBUG=sw VK_ICD_FILENAMES=/opt/mesa-kgsl/share/vulkan/icd.d/freedreno_icd.aarch64.json LD_LIBRARY_PATH=/opt/mesa-kgsl/lib/aarch64-linux-gnu"
+  GPU_FLAGS="--use-gl=angle --use-angle=vulkan"
+fi
+
+echo "=== pad3-antigravity start $(date -u +%FT%TZ) display=$DISPLAY_NUM pid=$$ profile=${PAD3_PROFILE_NAME:-default}${app_env:+ env=$(printf '%s' "$app_env" | tr -d ' ')}"
+exec "$LINKER" "$PROOT" --kill-on-exit --sysvipc --link2symlink \
+  -r "$ROOTFS" -b /dev -b /proc -b /sys -b /dev/urandom:/dev/random \
+  -b "$PREFIX/tmp:/tmp" \
+  -b "$SYSDATA/shm:/dev/shm" \
+  -b /storage/self/primary:/sdcard \
+  -b "$HOST_HOME:$HOST_HOME" \
+  -b "$SYSDATA/sys_empty:/sys/fs/selinux" \
+  -b "$SYSDATA/loadavg:/proc/loadavg" \
+  -b "$SYSDATA/stat:/proc/stat" \
+  -b "$SYSDATA/uptime:/proc/uptime" \
+  -b "$SYSDATA/version:/proc/version" \
+  -b "$SYSDATA/vmstat:/proc/vmstat" \
+  -b "$SYSDATA/sysctl_entry_cap_last_cap:/proc/sys/kernel/cap_last_cap" \
+  -b "$SYSDATA/sysctl_inotify_max_user_watches:/proc/sys/fs/inotify/max_user_watches" \
+  -b "$SYSDATA/sysctl_kernel_overflowuid:/proc/sys/kernel/overflowuid" \
+  -b "$SYSDATA/sysctl_kernel_overflowgid:/proc/sys/kernel/overflowgid" \
+  -w /root \
+  /usr/bin/env -i HOME=/root SHELL=/bin/bash TMPDIR=/tmp DISPLAY="$DISPLAY_NUM" LANG=C.UTF-8 \
+    PATH=/root/.local/bin:/root/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PULSE_SERVER=127.0.0.1 \
+    $GPU_ENV \
+    PAD3_GPU_FLAGS="$GPU_FLAGS" \
+    $app_env \
+  /bin/sh -c 'pgrep -x openbox >/dev/null 2>&1 || { setsid openbox >/tmp/openbox.log 2>&1 & }; pgrep -x xsettingsd >/dev/null 2>&1 || { setsid xsettingsd -s 0 -c /root/.config/pad3-antigravity/xsettingsd.conf >/tmp/xsettingsd.log 2>&1 & }; exec /opt/antigravity/antigravity --no-sandbox --ozone-platform=x11 $PAD3_GPU_FLAGS "$@"' sh "$@"

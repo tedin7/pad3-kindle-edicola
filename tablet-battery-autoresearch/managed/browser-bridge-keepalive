@@ -1,0 +1,100 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Native Termux supervisor: direct private SSH forwarding to remote-dev-host.
+# Battery-optimized: runs broker natively on Termux Python (no PRoot ptrace),
+# 30s idle poll_interval (60x fewer wakeups, 0ms added HTTP latency),
+# 60s SSH keepalive (4x fewer Wi-Fi wakeups), and zero-fork liveness checks.
+set -u
+export PREFIX=/data/data/com.termux/files/usr
+export HOME=/data/data/com.termux/files/home
+export PATH="$PREFIX/bin:$PATH"
+ROOTFS="$PREFIX/var/lib/proot-distro/containers/debian/rootfs"
+PYZ="$ROOTFS/root/.local/share/android-browser-bridge/android-browser-mcp.pyz"
+BROKER_STATE="$ROOTFS/root/.local/state/android-browser-bridge"
+STATE="$HOME/.local/state/browser-bridge-keepalive"
+mkdir -p "$STATE"
+exec 9>"$STATE/lock"
+flock -n 9 || exit 0
+exec >>"$STATE/keepalive.log" 2>&1
+echo $$ > "$STATE/pid"
+echo "$(date -u +%FT%TZ) direct keepalive started pid $$ (native low-power mode)"
+termux-wake-lock 2>/dev/null || true
+
+SSH=("$PREFIX/bin/ssh" -F "$HOME/.ssh/config" -o RemoteCommand=none
+     -o BatchMode=yes -o ConnectTimeout=8 -o ConnectionAttempts=1
+     -o ServerAliveInterval=60 -o ServerAliveCountMax=3)
+
+CHECK_INTERVAL=${BB_KEEPALIVE_INTERVAL:-60}
+HEALTH_EVERY=${BB_HEALTH_EVERY:-5}
+
+SLEEP_FIFO="$STATE/.sleep.fifo"
+HAS_FIFO_SLEEP=0
+if { [ -p "$SLEEP_FIFO" ] || mkfifo -m 600 "$SLEEP_FIFO" 2>/dev/null; } && exec 8<>"$SLEEP_FIFO" 2>/dev/null; then
+  HAS_FIFO_SLEEP=1
+fi
+idle_sleep() {
+  if [ "$HAS_FIFO_SLEEP" = 1 ]; then
+    read -r -t "$1" -u 8 || true
+  else
+    sleep "$1"
+  fi
+}
+
+tunnel_pid=''
+broker_pid=''
+cleanup() {
+  [[ -z "$tunnel_pid" ]] || kill "$tunnel_pid" 2>/dev/null || true
+  [[ -z "$broker_pid" ]] || kill "$broker_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+
+start_broker() {
+  echo "$(date -u +%FT%TZ) broker down, starting (native Termux Python, 30s idle poll)"
+  "$PREFIX/bin/python3" -c '
+import pathlib, runpy, socketserver, sys, zipfile
+_orig_sf = socketserver.BaseServer.serve_forever
+def _low_power_sf(self, poll_interval=30.0):
+    return _orig_sf(self, poll_interval=30.0)
+socketserver.BaseServer.serve_forever = _low_power_sf
+pyz, app_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+app_dir.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(pyz) as z:
+    z.extractall(app_dir)
+sys.path.insert(0, str(app_dir))
+sys.argv = [str(app_dir / "launcher.py")] + sys.argv[3:]
+runpy.run_path(str(app_dir / "launcher.py"), run_name="__main__")
+' "$PYZ" "$STATE/broker-app" \
+    --broker-only --local --port 8766 \
+    --state-dir "$BROKER_STATE" \
+    >>"$STATE/broker.log" 2>&1 9>&- 8>&- &
+  broker_pid=$!
+}
+
+tick=0
+while true; do
+  need_health=0
+  if [[ -z "$broker_pid" ]] || ! kill -0 "$broker_pid" 2>/dev/null; then
+    need_health=1
+  elif [ $((tick % HEALTH_EVERY)) -eq 0 ]; then
+    need_health=1
+  fi
+  tick=$((tick + 1))
+
+  if [ "$need_health" -eq 1 ]; then
+    if ! curl --noproxy '*' -fsS -m 4 -o /dev/null http://127.0.0.1:8766/health; then
+      if [[ -z "$broker_pid" ]] || ! kill -0 "$broker_pid" 2>/dev/null; then
+        start_broker
+      fi
+      idle_sleep 10
+    fi
+  fi
+
+  if [[ -z "$tunnel_pid" ]] || ! kill -0 "$tunnel_pid" 2>/dev/null; then
+    [[ -z "$tunnel_pid" ]] || wait "$tunnel_pid" 2>/dev/null || true
+    echo "$(date -u +%FT%TZ) starting direct tunnel to remote-dev-host:18767"
+    "${SSH[@]}" -T -N -o ExitOnForwardFailure=yes \
+      -R 127.0.0.1:18767:127.0.0.1:8766 remote-dev-host 9>&- 8>&- &
+    tunnel_pid=$!
+  fi
+  idle_sleep "$CHECK_INTERVAL"
+done

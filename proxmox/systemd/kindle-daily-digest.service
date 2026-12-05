@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate Daily Newspaper EPUB Digest for Kindle
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/kindle/venv/bin/python /srv/kindle/kindle_daily_digest.py --max-items 24
+TimeoutStartSec=240
+Nice=10

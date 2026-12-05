@@ -1,0 +1,621 @@
+{
+  "true_scores": [
+    250.378,
+    207.459,
+    207.016,
+    216.594
+  ],
+  "yardstick_scores": [
+    259.677,
+    256.858,
+    367.554
+  ],
+  "true_median": 212.026,
+  "true_mad": 7.1,
+  "yardstick_median": 259.677,
+  "bg_cpu_median": 10.054,
+  "bg_self_cpu_median": 10.054,
+  "bg_child_cpu_median": 0.0,
+  "bg_cs_median": 586.4,
+  "bg_sys_median": 199.64,
+  "bg_io_kb_median": 11801.3,
+  "invariants": {
+    "all_ok": true,
+    "checks": {
+      "pad3_antigravity_doctor": {
+        "ok": true,
+        "rc": 0,
+        "detail": [
+          "[OK  ] x_display        geometria X 1280 1024",
+          "[OK  ] window           finestra 6291459 (1500x1200 @ 0,0)",
+          "[OK  ] watcher          attivo",
+          "[OK  ] profile          attivo: default"
+        ]
+      },
+      "browser_bridge_health": {
+        "ok": true,
+        "detail": "{\"ok\":true,\"version\":\"1.0.5\"}"
+      },
+      "browser_bridge_tunnel": {
+        "ok": true,
+        "detail": [
+          "3683"
+        ]
+      },
+      "kindle_relay": {
+        "ok": true,
+        "detail": "session=True pid=3271 compile=True "
+      },
+      "tmux_workstation": {
+        "ok": true,
+        "detail": "main=True autosave_procs=1"
+      }
+    }
+  },
+  "true_runs": [
+    {
+      "duration_sec": 32.273,
+      "power_index": 250.378,
+      "bg_cpu_pct": 11.836,
+      "bg_self_cpu_pct": 11.836,
+      "bg_child_cpu_pct": 0.0,
+      "bg_cs_per_sec": 682.17,
+      "bg_syscalls_per_sec": 230.78,
+      "bg_io_kb_per_sec": 12073.3,
+      "excluded_pids_count": 6,
+      "top_consumers": [
+        {
+          "pid": 29711,
+          "comm": "main",
+          "cmd": "termux-x11 com.termux.x11 :1",
+          "self_cpu_pct": 5.484,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 5.484,
+          "cs_per_sec": 164.22,
+          "syscalls_per_sec": 103.74,
+          "io_kb_per_sec": 0.9,
+          "power_index": 100.76
+        },
+        {
+          "pid": 6920,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=gpu-process --no-sandbox --ozone-platform=x11 --use-an",
+          "self_cpu_pct": 2.355,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 2.355,
+          "cs_per_sec": 187.74,
+          "syscalls_per_sec": 72.57,
+          "io_kb_per_sec": 11796.2,
+          "power_index": 55.55
+        },
+        {
+          "pid": 6822,
+          "comm": "linker64",
+          "cmd": "/system/bin/linker64 /data/data/com.termux/files/home/pad3-lab/sysvipc-80/proot-fixed --ki",
+          "self_cpu_pct": 1.425,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 1.425,
+          "cs_per_sec": 143.9,
+          "syscalls_per_sec": 0.0,
+          "io_kb_per_sec": 0.0,
+          "power_index": 35.77
+        },
+        {
+          "pid": 7264,
+          "comm": "language_server",
+          "cmd": "/opt/antigravity/resources/bin/language_server --standalone --override_ide_name antigravit",
+          "self_cpu_pct": 0.992,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.992,
+          "cs_per_sec": 80.28,
+          "syscalls_per_sec": 21.88,
+          "io_kb_per_sec": 261.4,
+          "power_index": 23.34
+        },
+        {
+          "pid": 7328,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.992,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.992,
+          "cs_per_sec": 47.38,
+          "syscalls_per_sec": 11.22,
+          "io_kb_per_sec": 1.0,
+          "power_index": 19.83
+        },
+        {
+          "pid": 6850,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=",
+          "self_cpu_pct": 0.186,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.186,
+          "cs_per_sec": 29.56,
+          "syscalls_per_sec": 7.62,
+          "io_kb_per_sec": 5.3,
+          "power_index": 5.9
+        },
+        {
+          "pid": 11096,
+          "comm": "tmux: server",
+          "cmd": "/data/data/com.termux/files/usr/bin/tmux /data/data/com.termux/files/usr/bin/tmux new-sess",
+          "self_cpu_pct": 0.186,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.186,
+          "cs_per_sec": 12.18,
+          "syscalls_per_sec": 8.06,
+          "io_kb_per_sec": 1.2,
+          "power_index": 4.17
+        },
+        {
+          "pid": 32713,
+          "comm": "codex",
+          "cmd": "/root/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-unknown-linux-musl/bin/co",
+          "self_cpu_pct": 0.093,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.093,
+          "cs_per_sec": 6.57,
+          "syscalls_per_sec": 0.56,
+          "io_kb_per_sec": 0.1,
+          "power_index": 2.06
+        },
+        {
+          "pid": 7281,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.093,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.093,
+          "cs_per_sec": 3.63,
+          "syscalls_per_sec": 3.13,
+          "io_kb_per_sec": 2.9,
+          "power_index": 1.82
+        },
+        {
+          "pid": 6924,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=utility --utility-sub-type=network.mojom.NetworkServic",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 3.69,
+          "syscalls_per_sec": 1.12,
+          "io_kb_per_sec": 0.2,
+          "power_index": 0.86
+        }
+      ],
+      "battery": {
+        "present": true,
+        "technology": "Li-ion",
+        "health": "GOOD",
+        "plugged": "PLUGGED_AC",
+        "status": "CHARGING",
+        "temperature": 22.7,
+        "voltage": 4438,
+        "current": -2164,
+        "current_average": null,
+        "percentage": 100,
+        "level": 100,
+        "scale": 100,
+        "charge_counter": 11201000,
+        "energy": null,
+        "cycle": 135
+      }
+    },
+    {
+      "duration_sec": 32.294,
+      "power_index": 207.459,
+      "bg_cpu_pct": 9.878,
+      "bg_self_cpu_pct": 9.878,
+      "bg_child_cpu_pct": 0.0,
+      "bg_cs_per_sec": 554.26,
+      "bg_syscalls_per_sec": 193.04,
+      "bg_io_kb_per_sec": 11792.3,
+      "excluded_pids_count": 6,
+      "top_consumers": [
+        {
+          "pid": 29711,
+          "comm": "main",
+          "cmd": "termux-x11 com.termux.x11 :1",
+          "self_cpu_pct": 5.481,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 5.481,
+          "cs_per_sec": 162.01,
+          "syscalls_per_sec": 103.55,
+          "io_kb_per_sec": 0.9,
+          "power_index": 100.49
+        },
+        {
+          "pid": 6920,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=gpu-process --no-sandbox --ozone-platform=x11 --use-an",
+          "self_cpu_pct": 2.23,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 2.23,
+          "cs_per_sec": 181.31,
+          "syscalls_per_sec": 72.27,
+          "io_kb_per_sec": 11788.8,
+          "power_index": 53.02
+        },
+        {
+          "pid": 6822,
+          "comm": "linker64",
+          "cmd": "/system/bin/linker64 /data/data/com.termux/files/home/pad3-lab/sysvipc-80/proot-fixed --ki",
+          "self_cpu_pct": 1.053,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 1.053,
+          "cs_per_sec": 114.02,
+          "syscalls_per_sec": 0.0,
+          "io_kb_per_sec": 0.0,
+          "power_index": 27.19
+        },
+        {
+          "pid": 7328,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.681,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.681,
+          "cs_per_sec": 45.09,
+          "syscalls_per_sec": 10.4,
+          "io_kb_per_sec": 1.0,
+          "power_index": 14.94
+        },
+        {
+          "pid": 7264,
+          "comm": "language_server",
+          "cmd": "/opt/antigravity/resources/bin/language_server --standalone --override_ide_name antigravit",
+          "self_cpu_pct": 0.217,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.217,
+          "cs_per_sec": 39.42,
+          "syscalls_per_sec": 4.37,
+          "io_kb_per_sec": 1.2,
+          "power_index": 7.28
+        },
+        {
+          "pid": 6924,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=utility --utility-sub-type=network.mojom.NetworkServic",
+          "self_cpu_pct": 0.062,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.062,
+          "cs_per_sec": 2.76,
+          "syscalls_per_sec": 0.81,
+          "io_kb_per_sec": 0.1,
+          "power_index": 1.22
+        },
+        {
+          "pid": 6850,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 5.11,
+          "syscalls_per_sec": 0.4,
+          "io_kb_per_sec": 0.0,
+          "power_index": 0.98
+        },
+        {
+          "pid": 32713,
+          "comm": "codex",
+          "cmd": "/root/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-unknown-linux-musl/bin/co",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 2.45,
+          "syscalls_per_sec": 0.09,
+          "io_kb_per_sec": 0.0,
+          "power_index": 0.71
+        },
+        {
+          "pid": 7397,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=utility --utility-sub-type=audio.mojom.AudioService --",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 0.43,
+          "syscalls_per_sec": 0.0,
+          "io_kb_per_sec": 0.0,
+          "power_index": 0.51
+        },
+        {
+          "pid": 7417,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 0.28,
+          "syscalls_per_sec": 0.43,
+          "io_kb_per_sec": 0.2,
+          "power_index": 0.5
+        }
+      ],
+      "battery": {
+        "present": true,
+        "technology": "Li-ion",
+        "health": "GOOD",
+        "plugged": "PLUGGED_AC",
+        "status": "CHARGING",
+        "temperature": 22.7,
+        "voltage": 4438,
+        "current": -2086,
+        "current_average": null,
+        "percentage": 100,
+        "level": 100,
+        "scale": 100,
+        "charge_counter": 11201000,
+        "energy": null,
+        "cycle": 135
+      }
+    },
+    {
+      "duration_sec": 32.402,
+      "power_index": 207.016,
+      "bg_cpu_pct": 9.66,
+      "bg_self_cpu_pct": 9.66,
+      "bg_child_cpu_pct": 0.0,
+      "bg_cs_per_sec": 581.73,
+      "bg_syscalls_per_sec": 197.12,
+      "bg_io_kb_per_sec": 11758.4,
+      "excluded_pids_count": 6,
+      "top_consumers": [
+        {
+          "pid": 29711,
+          "comm": "main",
+          "cmd": "termux-x11 com.termux.x11 :1",
+          "self_cpu_pct": 5.154,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 5.154,
+          "cs_per_sec": 164.31,
+          "syscalls_per_sec": 103.21,
+          "io_kb_per_sec": 0.9,
+          "power_index": 95.81
+        },
+        {
+          "pid": 6920,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=gpu-process --no-sandbox --ozone-platform=x11 --use-an",
+          "self_cpu_pct": 2.068,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 2.068,
+          "cs_per_sec": 183.29,
+          "syscalls_per_sec": 72.81,
+          "io_kb_per_sec": 11749.5,
+          "power_index": 50.8
+        },
+        {
+          "pid": 6822,
+          "comm": "linker64",
+          "cmd": "/system/bin/linker64 /data/data/com.termux/files/home/pad3-lab/sysvipc-80/proot-fixed --ki",
+          "self_cpu_pct": 1.08,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 1.08,
+          "cs_per_sec": 118.54,
+          "syscalls_per_sec": 0.0,
+          "io_kb_per_sec": 0.0,
+          "power_index": 28.06
+        },
+        {
+          "pid": 7328,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.741,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.741,
+          "cs_per_sec": 47.34,
+          "syscalls_per_sec": 10.93,
+          "io_kb_per_sec": 1.0,
+          "power_index": 16.06
+        },
+        {
+          "pid": 7264,
+          "comm": "language_server",
+          "cmd": "/opt/antigravity/resources/bin/language_server --standalone --override_ide_name antigravit",
+          "self_cpu_pct": 0.37,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.37,
+          "cs_per_sec": 49.53,
+          "syscalls_per_sec": 6.02,
+          "io_kb_per_sec": 4.0,
+          "power_index": 10.63
+        },
+        {
+          "pid": 6850,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=",
+          "self_cpu_pct": 0.093,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.093,
+          "cs_per_sec": 8.43,
+          "syscalls_per_sec": 1.3,
+          "io_kb_per_sec": 2.3,
+          "power_index": 2.26
+        },
+        {
+          "pid": 32713,
+          "comm": "codex",
+          "cmd": "/root/.codex/packages/app-server-daemon/releases/0.174.0-aarch64-unknown-linux-musl/bin/co",
+          "self_cpu_pct": 0.062,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.062,
+          "cs_per_sec": 4.35,
+          "syscalls_per_sec": 0.37,
+          "io_kb_per_sec": 0.1,
+          "power_index": 1.37
+        },
+        {
+          "pid": 11239,
+          "comm": "linker64",
+          "cmd": "-zsh /data/data/com.termux/files/usr/bin/zsh",
+          "self_cpu_pct": 0.062,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.062,
+          "cs_per_sec": 0.19,
+          "syscalls_per_sec": 0.12,
+          "io_kb_per_sec": 0.0,
+          "power_index": 0.95
+        },
+        {
+          "pid": 11096,
+          "comm": "tmux: server",
+          "cmd": "/data/data/com.termux/files/usr/bin/tmux /data/data/com.termux/files/usr/bin/tmux new-sess",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 0.77,
+          "syscalls_per_sec": 0.52,
+          "io_kb_per_sec": 0.0,
+          "power_index": 0.55
+        }
+      ],
+      "battery": {
+        "present": true,
+        "technology": "Li-ion",
+        "health": "GOOD",
+        "plugged": "PLUGGED_AC",
+        "status": "CHARGING",
+        "temperature": 22.7,
+        "voltage": 4438,
+        "current": -1835,
+        "current_average": null,
+        "percentage": 100,
+        "level": 100,
+        "scale": 100,
+        "charge_counter": 11201000,
+        "energy": null,
+        "cycle": 135
+      }
+    },
+    {
+      "duration_sec": 32.26,
+      "power_index": 216.594,
+      "bg_cpu_pct": 10.23,
+      "bg_self_cpu_pct": 10.23,
+      "bg_child_cpu_pct": 0.0,
+      "bg_cs_per_sec": 591.08,
+      "bg_syscalls_per_sec": 202.17,
+      "bg_io_kb_per_sec": 11810.4,
+      "excluded_pids_count": 6,
+      "top_consumers": [
+        {
+          "pid": 29711,
+          "comm": "main",
+          "cmd": "termux-x11 com.termux.x11 :1",
+          "self_cpu_pct": 5.487,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 5.487,
+          "cs_per_sec": 165.84,
+          "syscalls_per_sec": 103.6,
+          "io_kb_per_sec": 0.9,
+          "power_index": 100.96
+        },
+        {
+          "pid": 6920,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=gpu-process --no-sandbox --ozone-platform=x11 --use-an",
+          "self_cpu_pct": 2.263,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 2.263,
+          "cs_per_sec": 186.98,
+          "syscalls_per_sec": 72.97,
+          "io_kb_per_sec": 11801.2,
+          "power_index": 54.1
+        },
+        {
+          "pid": 6822,
+          "comm": "linker64",
+          "cmd": "/system/bin/linker64 /data/data/com.termux/files/home/pad3-lab/sysvipc-80/proot-fixed --ki",
+          "self_cpu_pct": 1.116,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 1.116,
+          "cs_per_sec": 122.75,
+          "syscalls_per_sec": 0.0,
+          "io_kb_per_sec": 0.0,
+          "power_index": 29.01
+        },
+        {
+          "pid": 7328,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.961,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.961,
+          "cs_per_sec": 47.27,
+          "syscalls_per_sec": 11.16,
+          "io_kb_per_sec": 1.0,
+          "power_index": 19.36
+        },
+        {
+          "pid": 7264,
+          "comm": "language_server",
+          "cmd": "/opt/antigravity/resources/bin/language_server --standalone --override_ide_name antigravit",
+          "self_cpu_pct": 0.248,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.248,
+          "cs_per_sec": 43.68,
+          "syscalls_per_sec": 5.95,
+          "io_kb_per_sec": 2.1,
+          "power_index": 8.21
+        },
+        {
+          "pid": 6850,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --no-sandbox --ozone-platform=x11 --use-gl=angle --use-angle=",
+          "self_cpu_pct": 0.062,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.062,
+          "cs_per_sec": 13.76,
+          "syscalls_per_sec": 3.29,
+          "io_kb_per_sec": 1.9,
+          "power_index": 2.37
+        },
+        {
+          "pid": 7417,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=renderer --enable-crash-reporter=9b8f1da1-4ce7-42b9-a8",
+          "self_cpu_pct": 0.062,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.062,
+          "cs_per_sec": 2.94,
+          "syscalls_per_sec": 3.41,
+          "io_kb_per_sec": 3.1,
+          "power_index": 1.29
+        },
+        {
+          "pid": 6924,
+          "comm": "antigravity",
+          "cmd": "/opt/antigravity/antigravity --type=utility --utility-sub-type=network.mojom.NetworkServic",
+          "self_cpu_pct": 0.031,
+          "child_cpu_pct": 0.0,
+          "total_cpu_pct": 0.031,
+          "cs_per_sec": 3.32,
+          "syscalls_per_sec": 0.99,
+          "io_kb_per_sec": 0.1,
+          "power_index": 0.82
+        }
+      ],
+      "battery": {
+        "present": true,
+        "technology": "Li-ion",
+        "health": "GOOD",
+        "plugged": "PLUGGED_AC",
+        "status": "CHARGING",
+        "temperature": 22.7,
+        "voltage": 4438,
+        "current": -2150,
+        "current_average": null,
+        "percentage": 100,
+        "level": 100,
+        "scale": 100,
+        "charge_counter": 11201000,
+        "energy": null,
+        "cycle": 135
+      }
+    }
+  ]
+}

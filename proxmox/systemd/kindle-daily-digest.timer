@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Newspaper Digest at 07:00
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+Unit=kindle-daily-digest.service
+
+[Install]
+WantedBy=timers.target
