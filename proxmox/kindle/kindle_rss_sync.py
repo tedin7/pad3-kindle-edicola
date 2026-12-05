@@ -1176,14 +1176,22 @@ def upload_epub(cfg: dict[str, Any], rel_path: str, epub_bytes: bytes) -> str:
 def delete_from_kindle(cfg: dict[str, Any], rel_paths: list[str]) -> None:
     if not rel_paths:
         return
-    base = cfg["kindle_rss_dir"]
-    cmds = []
-    for rel in rel_paths:
-        full = f"{base}/{rel}"
-        sdr = full[:-5] + ".sdr" if full.endswith(".epub") else ""
-        cmds.append(f"rm -rf {sh_quote(full)}" + (f" {sh_quote(sdr)}" if sdr else ""))
-    cmds.append(f"find {sh_quote(base)} -mindepth 1 -type d -empty -delete 2>/dev/null || true")
-    ssh_run(cfg, "; ".join(cmds), timeout=25)
+    base = cfg["kindle_rss_dir"].rstrip("/")
+    payload = "\n".join(rel_paths).encode("utf-8") + b"\n"
+    script = (
+        f"BASE={sh_quote(base)}\n"
+        'while IFS= read -r rel; do '
+        '[ -z "$rel" ] && continue; '
+        'full="$BASE/$rel"; '
+        'rm -rf "$full"; '
+        'case "$full" in *.epub) rm -rf "${full%.epub}.sdr" ;; esac; '
+        'done; '
+        'find "$BASE" -mindepth 1 -type d -empty -delete 2>/dev/null || true; '
+        'sync'
+    )
+    res = ssh_run(cfg, script, stdin_bytes=payload, timeout=45)
+    if res.returncode != 0:
+        print(f"[Delete WARN] rc={res.returncode} stderr={res.stderr.decode(errors=chr(114)+chr(101)+chr(112)+chr(108)+chr(97)+chr(99)+chr(101))[:200]}", flush=True)
 
 
 def make_rel_path(entry: dict[str, Any]) -> tuple[str, str]:
