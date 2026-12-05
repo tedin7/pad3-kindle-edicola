@@ -1293,7 +1293,7 @@ def write_rss_catalog(
     for rel, kf in kindle_files.items():
         if rel in seen_rels or rel in deleted_rels:
             continue
-        if rel.startswith("_Edizione Quotidiana/"):
+        if rel.startswith("_Edizione Quotidiana/") or re.search(r"\[mf\d+\]\.epub$", rel):
             continue
         parts = rel.split("/", 1)
         cat = parts[0] if len(parts) > 1 else "Salvati"
@@ -1432,6 +1432,20 @@ def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_
                     conn.execute("UPDATE synced_entries SET state='read', updated_at=? WHERE entry_id=?", (now, eid))
         if not dry_run:
             conn.commit()
+
+        # Also purge orphaned Miniflux EPUBs on Kindle (e.g. from deleted feeds or stale state)
+        if cfg["clean_read_from_kindle"]:
+            for rel in list(kindle_files.keys()):
+                m_mf = re.search(r"\[mf(\d+)\]\.epub$", rel)
+                if m_mf:
+                    oeid = int(m_mf.group(1))
+                    if oeid not in unread_by_id:
+                        print(f"[Orphan->Kindle] Deleted feed/read entry -> remove from Kindle: mf{oeid} ({rel})", flush=True)
+                        to_delete_kindle.append(rel)
+                        if not dry_run and oeid in tracked:
+                            conn.execute("UPDATE synced_entries SET state='read', updated_at=? WHERE entry_id=?", (now, oeid))
+            if not dry_run:
+                conn.commit()
 
         if to_delete_kindle and not dry_run:
             delete_from_kindle(cfg, sorted(set(to_delete_kindle)))
