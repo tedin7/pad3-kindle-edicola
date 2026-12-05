@@ -75,6 +75,55 @@ function Catalog.updateStarInCache(entry_id, starred)
     end
 end
 
+function Catalog.findNextArticle(current_path, current_id)
+    local data = Catalog.load()
+    local articles = (data and data.articles) or {}
+    if #articles == 0 then return nil end
+
+    local cur_idx = nil
+    local cur_cat = nil
+    for i, a in ipairs(articles) do
+        local match_id = current_id and a.id and tonumber(a.id) == tonumber(current_id)
+        local match_path = current_path and a.path == current_path
+        if match_id or match_path then
+            cur_idx = i
+            cur_cat = a.category
+            break
+        end
+    end
+
+    local function isOtherValid(a)
+        if not (a and a.path and fileExists(a.path)) then return false end
+        if current_path and a.path == current_path then return false end
+        if current_id and a.id and tonumber(a.id) == tonumber(current_id) then return false end
+        return true
+    end
+
+    -- 1. Prefer next unread article in the SAME category right after current_idx
+    if cur_idx and cur_cat then
+        for i = cur_idx + 1, #articles do
+            if articles[i].category == cur_cat and isOtherValid(articles[i]) then
+                return articles[i]
+            end
+        end
+        for i = 1, cur_idx - 1 do
+            if articles[i].category == cur_cat and isOtherValid(articles[i]) then
+                return articles[i]
+            end
+        end
+    end
+
+    -- 2. Fallback: next unread article overall
+    local start_i = cur_idx and (cur_idx + 1) or 1
+    for i = start_i, #articles do
+        if isOtherValid(articles[i]) then return articles[i] end
+    end
+    for i = 1, math.min(#articles, start_i - 1) do
+        if isOtherValid(articles[i]) then return articles[i] end
+    end
+    return nil
+end
+
 function Catalog.getRssDir()
     for _, d in ipairs(Catalog.RSS_DIRS) do
         if dirExists(d) then return d end

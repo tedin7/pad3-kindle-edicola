@@ -57,3 +57,27 @@ if ok_fm and FileManager and FileManager.onHome then
         return orig_onHome(self)
     end
 end
+
+-- One-time thumb gestures for fast RSS triage while reading (customizable anytime in Gestures):
+--   Hold bottom-right corner -> Mark read & jump straight to next article
+--   Hold bottom-left corner  -> Quick RSS menu (Mark read & back, Star, Edicola, Home)
+local ges_marker = "edicola_rss_gestures_v1"
+if not G_reader_settings:isTrue(ges_marker) then
+    G_reader_settings:saveSetting("ignore_hold_corners", false)
+    local ok_ls, LuaSettings = pcall(require, "luasettings")
+    local ok_ds, DataStorage = pcall(require, "datastorage")
+    if ok_ls and ok_ds and LuaSettings and DataStorage then
+        local g = LuaSettings:open(DataStorage:getSettingsDir() .. "/gestures.lua")
+        local reader = g:readSetting("gesture_reader", {})
+        if not reader.hold_bottom_right_corner or next(reader.hold_bottom_right_corner) == nil then
+            reader.hold_bottom_right_corner = { miniflux_mark_read_next = true }
+        end
+        if not reader.hold_bottom_left_corner or next(reader.hold_bottom_left_corner) == nil then
+            reader.hold_bottom_left_corner = { miniflux_quick_menu = true }
+        end
+        g:saveSetting("gesture_reader", reader)
+        g:flush()
+    end
+    G_reader_settings:saveSetting(ges_marker, true)
+    G_reader_settings:flush()
+end

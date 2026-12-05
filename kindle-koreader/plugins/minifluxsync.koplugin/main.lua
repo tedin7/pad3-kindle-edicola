@@ -3,6 +3,7 @@ Miniflux RSS Sync, Home Launcher (Libri / Edicola RSS), Native RSS App,
 Bidirectional Star, Daily Digest & AI Reading Assistant for Kindle KOReader.
 --]]--
 
+local ButtonDialog = require("ui/widget/buttondialog")
 local DataStorage = require("datastorage")
 local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
@@ -105,6 +106,24 @@ function MinifluxSync:registerActions()
         title = _("RSS: Stella su Miniflux"),
         reader = true,
     })
+    Dispatcher:registerAction("miniflux_mark_read_next", {
+        category = "none",
+        event = "MinifluxMarkReadNext",
+        title = _("RSS: Segna letto & Apri prossimo"),
+        reader = true,
+    })
+    Dispatcher:registerAction("miniflux_mark_read_back", {
+        category = "none",
+        event = "MinifluxMarkReadBack",
+        title = _("RSS: Segna letto & Torna a Edicola"),
+        reader = true,
+    })
+    Dispatcher:registerAction("miniflux_quick_menu", {
+        category = "none",
+        event = "MinifluxQuickMenu",
+        title = _("RSS: Menu rapido"),
+        reader = true,
+    })
     Dispatcher:registerAction("miniflux_daily_digest", {
         category = "none",
         event = "MinifluxDailyDigest",
@@ -135,6 +154,21 @@ end
 
 function MinifluxSync:onMinifluxToggleStar()
     self:toggleCurrentStar()
+    return true
+end
+
+function MinifluxSync:onMinifluxMarkReadNext()
+    self:markCurrentReadAndGo(true)
+    return true
+end
+
+function MinifluxSync:onMinifluxMarkReadBack()
+    self:markCurrentReadAndGo(false)
+    return true
+end
+
+function MinifluxSync:onMinifluxQuickMenu()
+    self:showQuickRssMenu()
     return true
 end
 
@@ -344,6 +378,122 @@ function MinifluxSync:markReadById(eid, local_path, on_done)
     end)
 end
 
+function MinifluxSync:markCurrentReadAndGo(open_next)
+    local fp = self.ui and self.ui.document and self.ui.document.file
+    local eid = self:currentEntryId()
+    local is_rss_single = fp and fp:find("/RSS/", 1, true) and not fp:find("/_Edizione Quotidiana/", 1, true)
+    if not (eid or is_rss_single) then
+        UIManager:show(InfoMessage:new{
+            text = _("Azione attiva solo sugli articoli RSS."),
+            timeout = 1.5,
+        })
+        return
+    end
+
+    local next_art = open_next and Catalog.findNextArticle(fp, eid) or nil
+    local wait_msg = InfoMessage:new{ text = _("✓ Segno letto…") }
+    UIManager:show(wait_msg)
+    UIManager:forceRePaint()
+
+    UIManager:scheduleIn(0.05, function()
+        -- Notify Proxmox (short timeout; even if offline, local delete marks it read on next sync!)
+        if eid then
+            self:apiPost("/mark-read", { entry_id = eid }, 6)
+        end
+        if fp then
+            pcall(os.remove, fp)
+            local sdr = fp:gsub("%.epub$", ".sdr")
+            if sdr ~= fp then
+                pcall(os.execute, "rm -rf '" .. sdr:gsub("'", "'\\''") .. "'")
+            end
+        end
+        Catalog.removeFromCache(eid, fp)
+        UIManager:close(wait_msg)
+
+        if open_next and next_art and next_art.path then
+            self:openDocument(next_art.path, "rss")
+            UIManager:show(InfoMessage:new{
+                text = "✓ Segnato letto → Prossimo:\n" .. tostring(next_art.title or ""),
+                timeout = 1.8,
+            })
+        else
+            session_state.return_app = "rss"
+            local ok_fm, FM = pcall(require, "apps/filemanager/filemanager")
+            if self.ui and self.ui.onClose then
+                self.ui:onClose()
+            end
+            if ok_fm and FM then
+                FM:showFiles(Catalog.BOOKS_DIR)
+            end
+        end
+    end)
+end
+
+function MinifluxSync:showQuickRssMenu()
+    local fp = self.ui and self.ui.document and self.ui.document.file or ""
+    local eid = self:currentEntryId()
+    local is_rss_single = fp:find("/RSS/", 1, true) ~= nil and fp:find("/_Edizione Quotidiana/", 1, true) == nil
+    local can_star = (eid ~= nil) or (self:currentChapterTitle() ~= nil)
+    local dlg
+    local btns = {}
+
+    if eid or is_rss_single then
+        table.insert(btns, {
+            {
+                text = _("✓ Segna letto & Apri prossimo"),
+                callback = function()
+                    UIManager:close(dlg)
+                    self:markCurrentReadAndGo(true)
+                end,
+            },
+        })
+        table.insert(btns, {
+            {
+                text = _("✓ Segna letto & Torna a Edicola"),
+                callback = function()
+                    UIManager:close(dlg)
+                    self:markCurrentReadAndGo(false)
+                end,
+            },
+        })
+    end
+
+    if can_star then
+        table.insert(btns, {
+            {
+                text = _("★ Stella / Rimuovi stellina (Miniflux)"),
+                callback = function()
+                    UIManager:close(dlg)
+                    self:toggleCurrentStar()
+                end,
+            },
+        })
+    end
+
+    table.insert(btns, {
+        {
+            text = _("Edicola RSS"),
+            callback = function()
+                UIManager:close(dlg)
+                self:openRssApp()
+            end,
+        },
+        {
+            text = _("Home"),
+            callback = function()
+                UIManager:close(dlg)
+                self:showHomeLauncher()
+            end,
+        },
+    })
+
+    dlg = ButtonDialog:new{
+        title = _("Azioni rapide Edicola"),
+        buttons = btns,
+    }
+    UIManager:show(dlg)
+end
+
 function MinifluxSync:toggleCurrentStar()
     local eid = self:currentEntryId()
     local chap = self:currentChapterTitle()
@@ -502,6 +652,16 @@ function MinifluxSync:addToMainMenu(menu_items)
     }
     if self.document then
         table.insert(sub, 4, {
+            text = _("✓ Segna letto & Apri prossimo"),
+            enabled_func = function() return self:currentEntryId() ~= nil end,
+            callback = function() self:markCurrentReadAndGo(true) end,
+        })
+        table.insert(sub, 5, {
+            text = _("✓ Segna letto & Torna a Edicola"),
+            enabled_func = function() return self:currentEntryId() ~= nil end,
+            callback = function() self:markCurrentReadAndGo(false) end,
+        })
+        table.insert(sub, 6, {
             text = _("★ Stella / Rimuovi stellina (Miniflux)"),
             enabled_func = function() return self:currentEntryId() ~= nil or self:currentChapterTitle() ~= nil end,
             callback = function() self:toggleCurrentStar() end,
