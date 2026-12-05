@@ -332,6 +332,7 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
             krs.migrate_legacy_rss_dir(cfg)
             rel_path = f"_Edizione Quotidiana/Rassegna - {iso_date}.epub"
             krs.upload_epub(cfg, rel_path, epub_bytes)
+            krs.ssh_run(cfg, f"rm -rf {krs.sh_quote(cfg['kindle_rss_dir'] + '/_Edizione Quotidiana/Rassegna - ' + iso_date + '.sdr')}", timeout=10)
             # Prune older daily editions beyond last 3
             krs.ssh_run(
                 cfg,
