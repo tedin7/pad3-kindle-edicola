@@ -254,6 +254,7 @@ function MinifluxSync:triggerSync(on_done)
             return
         end
         self:refreshFileManager()
+        Catalog.invalidate()
         local msg = string.format(
             "Sync completata!\n• Nuovi caricati: %d\n• Segnati letti: %d\n• Rimossi dal Kindle: %d\n• Evidenziazioni salvate: %d",
             tonumber(res.uploaded) or 0,
@@ -278,6 +279,7 @@ function MinifluxSync:triggerDaily(on_done)
             return
         end
         self:refreshFileManager()
+        Catalog.invalidate()
         local msg = string.format(
             "Rassegna %s pronta!\n• %d articoli · %d immagini/grafici\n• ~%d min di lettura",
             tostring(res.date or ""),
@@ -317,6 +319,7 @@ function MinifluxSync:toggleStarById(eid, on_done)
             and "★ Salvato nei preferiti (Miniflux & Capy)!"
             or "☆ Stellina rimossa su Miniflux & Capy."
         UIManager:show(InfoMessage:new{ text = txt, timeout = 2 })
+        Catalog.updateStarInCache(eid, res.starred)
         if on_done then on_done(res.starred) end
     end)
 end
@@ -335,6 +338,7 @@ function MinifluxSync:markReadById(eid, local_path, on_done)
         if local_path then
             pcall(os.remove, local_path)
         end
+        Catalog.removeFromCache(eid, local_path)
         UIManager:show(InfoMessage:new{ text = "✓ Segnato letto su Miniflux & archiviato.", timeout = 2 })
         if on_done then on_done(res) end
     end)
