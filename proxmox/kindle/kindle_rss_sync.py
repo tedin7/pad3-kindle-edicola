@@ -47,7 +47,7 @@ try:
 except Exception:
     trafilatura = None
 
-EPUB_FORMAT_VERSION = 3
+EPUB_FORMAT_VERSION = 4
 
 FONT_SERIF_BOLD = "/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf"
 FONT_SERIF_REG = "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf"
@@ -62,7 +62,12 @@ USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Ge
 TRACKER_URL_RE = re.compile(
     r"(doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com/tr|"
     r"pixel\.wp\.com|stats\.wp\.com|feeds\.feedburner\.com/~r|scorecardresearch|quantserve|"
-    r"gravatar\.com/avatar|s\.w\.org/images/core/emoji|twemoji|1x1|spacer\.gif)",
+    r"gravatar\.com/avatar|s\.w\.org/images/core/emoji|twemoji|1x1|spacer\.gif|"
+    r"favicon|apple-touch-icon|/avatar|/avatars/|/emoji|/smilies|/badges?/|"
+    r"placeholder\.(png|jpg|webp|gif)|loading\.(gif|png|svg)|spinner\.|"
+    r"social[-_]?icon|share[-_]?icon|/icons?/|sprite\.|"
+    r"logo[-_]?(small|icon|mini|dark|light|white)?\.(png|svg|webp)|"
+    r"wp-includes/images/|-[1-9][0-9]x[1-9][0-9]\.)",
     re.I,
 )
 
@@ -240,19 +245,46 @@ def enrich_entry_content(mf: MinifluxClient, entry: dict[str, Any], fetch_full: 
     return content, extra_hero
 
 
+def _svg_intrinsic_size(svg_head: str) -> tuple[float | None, float | None]:
+    wm = re.search(r'\bwidth=["\']?([0-9]+(?:\.[0-9]+)?)(?:px)?["\']?', svg_head, re.I)
+    hm = re.search(r'\bheight=["\']?([0-9]+(?:\.[0-9]+)?)(?:px)?["\']?', svg_head, re.I)
+    if wm and hm:
+        try:
+            return float(wm.group(1)), float(hm.group(1))
+        except ValueError:
+            pass
+    vb = re.search(r'\bviewBox=["\']?\s*[-0-9.]+[,\s]+[-0-9.]+[,\s]+([0-9.]+)[,\s]+([0-9.]+)', svg_head, re.I)
+    if vb:
+        try:
+            return float(vb.group(1)), float(vb.group(2))
+        except ValueError:
+            pass
+    return None, None
+
+
 def rasterize_svg_to_png(svg_bytes: bytes) -> tuple[bytes, str, str, int, int, Image.Image] | None:
-    """Render an SVG (chart/diagram) to a crisp 300 ppi grayscale PNG on pure white."""
-    if not cairosvg or not svg_bytes:
+    """Render an SVG (chart/diagram) to a crisp 300 ppi grayscale PNG on pure white. Rejects UI icons."""
+    if not cairosvg or not svg_bytes or len(svg_bytes) < 260:
         return None
     try:
+        head = svg_bytes[:600].decode("utf-8", errors="ignore")
+        sw, sh = _svg_intrinsic_size(head)
+        if sw is not None and sh is not None:
+            if sw <= 140 or sh <= 100:
+                return None
+            if sw < 180 and sh < 180:
+                return None
+        target_w = IMAGE_MAX_WIDTH
+        if sw is not None and sw < IMAGE_MAX_WIDTH:
+            target_w = max(240, min(IMAGE_MAX_WIDTH, int(sw * 1.5)))
         png_bytes = cairosvg.svg2png(
             bytestring=svg_bytes,
-            output_width=IMAGE_MAX_WIDTH,
+            output_width=target_w,
             background_color="white",
         )
         im = Image.open(io.BytesIO(png_bytes))
         im.load()
-        if im.width < 64 or im.height < 48:
+        if im.width < 180 or im.height < 110:
             return None
         if im.mode in ("RGBA", "LA"):
             rgba = im.convert("RGBA")
@@ -341,7 +373,9 @@ def download_and_optimize_image(
         return None
 
     w, h = im.size
-    if w < 64 or h < 48:
+    if w < 200 or h < 130:
+        return None
+    if (w / max(1, h)) > 6.0 or (h / max(1, w)) > 4.5:
         return None
 
     orig_fmt = (im.format or "").upper()
@@ -485,11 +519,11 @@ ALLOWED_TAGS = {
     "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
     "ul", "ol", "li", "dl", "dt", "dd",
     "blockquote", "pre", "code", "em", "i", "strong", "b", "u", "s", "sub", "sup",
-    "a", "span", "div", "section", "article", "figure", "figcaption",
+    "a", "span", "figure", "figcaption",
     "table", "thead", "tbody", "tr", "th", "td",
 }
 VOID_TAGS = {"br", "hr"}
-SKIP_CONTENT_TAGS = {"script", "style", "noscript", "iframe", "form", "button", "input"}
+SKIP_CONTENT_TAGS = {"script", "style", "noscript", "iframe", "form", "button", "input", "nav", "aside", "footer"}
 
 INLINE_SVG_RE = re.compile(r"<svg\b[^>]*>.*?</svg>", re.I | re.S)
 
@@ -502,12 +536,11 @@ def preprocess_inline_svgs(raw_html: str) -> tuple[str, dict[str, bytes]]:
 
     def repl(m: re.Match) -> str:
         block = m.group(0)
-        # Skip tiny UI icons (< 250 bytes or explicit small width/height <= 48)
-        if len(block) < 250:
+        # Skip UI icons (< 350 bytes or small intrinsic width/height/viewBox)
+        if len(block) < 260:
             return ""
-        wm = re.search(r'\bwidth=["\']?(\d+)', block[:240], re.I)
-        hm = re.search(r'\bheight=["\']?(\d+)', block[:240], re.I)
-        if wm and int(wm.group(1)) <= 48 and hm and int(hm.group(1)) <= 48:
+        sw, sh = _svg_intrinsic_size(block[:400])
+        if sw is not None and sh is not None and (sw <= 140 or sh <= 100):
             return ""
         # Ensure xmlns exists for CairoSVG
         if "xmlns=" not in block[:200]:
@@ -519,6 +552,136 @@ def preprocess_inline_svgs(raw_html: str) -> tuple[str, dict[str, bytes]]:
     return INLINE_SVG_RE.sub(repl, raw_html), svgs
 
 
+
+BOILERPLATE_CLASS_RE = re.compile(
+    r"(^|[-_\s])(related|recommend|newsletter|subscribe|subscription|comments?|share|social|"
+    r"promo|author-bio|sidebar|widget|advert|ad-slot|ad-container|voronoi|outbrain|taboola|"
+    r"read-more|leggi-anche|correlat|post-nav|prev-next|tag-list|argomenti|syndicate|donation|membership)([-_\s]|$)",
+    re.I,
+)
+
+ICON_ALT_RE = re.compile(
+    r"^(loading|icon|logo|avatar|share|twitter|facebook|linkedin|whatsapp|telegram|email|print|badge|sponsor|advertisement)$",
+    re.I,
+)
+
+TAIL_CUTOFF_RE = re.compile(
+    r"("
+    r"^related\s+(topics|articles|stories|posts|reading|content)\b|"
+    r"^more\s+(from|on|stories)\b|"
+    r"^recommended\s+for\s+you\b|"
+    r"^leggi\s+anche\b|"
+    r"^articoli\s+correlati\b|"
+    r"^potrebbe\s+interessarti\b|"
+    r"^ti\s+potrebbe\s+interessare\b|"
+    r"^i\s+commenti\s+dei\s+lettori\b|"
+    r"^argomenti\b|"
+    r"^precedente\s+|"
+    r"^l['’]articolo\s+.+\s+proviene\s+da\b|"
+    r"learn\s+more\s+on\s+the\s+voronoi\s+app|"
+    r"if\s+this\s+labor\s+makes\s+your\s+own\s+life\s+more\s+livable|"
+    r"has\s+a\s+free\s+weekly\s+newsletter|"
+    r"enjoying\s+nautilus\?|"
+    r"subscribe\s+to\s+our\s+free\s+newsletter|"
+    r"subscribe\s+to\s+skip\s+ads|"
+    r"prefer\s+aeon\s+on\s+google|"
+    r"syndicate\s+this\s+essay|"
+    r"save\s*share|"
+    r"save\s+article\s*read\s+later|"
+    r"to\s+comment\s+or\s+fave,\s+you\s+need\s+to\s+be|"
+    r"il\s+tuo\s+indirizzo\s+email\s+iscriviti|"
+    r"passiamo\s+l['’]indirizzo\s+a\s+substack|"
+    r"all\s+of\s+our\s+charts\s+can\s+be\s+embedded\s+in\s+any\s+site|"
+    r"this\s+story\s+originally\s+appeared\s+on\b|"
+    r"sign\s+up\s+for\s+our\s+newsletter\b|"
+    r"iscriviti\s+alla\s+(nostra\s+)?newsletter\b|"
+    r"seguici\s+su\s+(facebook|instagram|twitter|telegram|whatsapp)\b|"
+    r"follow\s+us\s+on\s+(twitter|x|facebook|instagram)\b|"
+    r"^donating\s*=\s*loving|"
+    r"created\s+with\s+sketch|"
+    r"^i\s+più\s+letti\s+del\s+mese|"
+    r"comment\s+save\s+article\s*read\s+later|"
+    r"^related\s+podcasts?\b|"
+    r"riservato\s+alle\s+persone\s+iscritte\s+alla\s+newsletter|"
+    r"^la\s+newsletter\s+di\s+|"
+    r"the\s+joy\s+of\s+why"
+    r")",
+    re.I,
+)
+
+TOP_BLOCK_RE = re.compile(
+    r"(<(?:p|h[1-6]|ul|ol|blockquote|pre|table|figure|div|section)\b[^>]*>.*?</(?:p|h[1-6]|ul|ol|blockquote|pre|table|figure|div|section)>|<hr\s*/?>)",
+    re.I | re.S,
+)
+
+
+def clean_trailing_junk(xhtml: str) -> str:
+    """Trim unrelated boilerplate tails (related links, newsletter/donation boxes, social footers)."""
+    if not xhtml or len(xhtml) < 300:
+        return xhtml
+
+    xhtml = re.sub(
+        r"<p[^>]*>\s*L(?:&#39;|['’])articolo\s+[^<]{1,260}?proviene\s+da\s+[^<]{1,80}\.?\s*</p>\s*$",
+        "",
+        xhtml,
+        flags=re.I | re.S,
+    )
+
+    blocks = TOP_BLOCK_RE.findall(xhtml)
+    if len(blocks) < 4:
+        return xhtml
+
+    def _txt(b: str) -> str:
+        return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", b))).strip()
+
+    texts = [_txt(b) for b in blocks]
+    total_chars = sum(len(t) for t in texts)
+    if total_chars < 400:
+        return xhtml
+
+    cum = 0
+    cut_idx = len(blocks)
+    for i, t in enumerate(texts):
+        if cum >= total_chars * 0.55 and t:
+            if TAIL_CUTOFF_RE.search(t):
+                cut_idx = i
+                break
+        cum += len(t)
+
+    kept = blocks[:cut_idx]
+
+    while len(kept) > 2:
+        last_b = kept[-1]
+        last_t = _txt(last_b)
+        if not last_t:
+            kept.pop()
+            continue
+        if re.match(r"^(advertisement|pubblicità|comment|comments|share|save|read later|published\s+\d+\s+(hour|minute|day)s?\s+ago)$", last_t, re.I):
+            kept.pop()
+            continue
+        if re.match(r"^<(?:ul|ol)\b", last_b, re.I):
+            a_texts = re.findall(r"<a\b[^>]*>(.*?)</a>", last_b, re.I | re.S)
+            a_len = sum(len(_txt(a)) for a in a_texts)
+            if len(last_t) > 0 and (a_len / len(last_t)) >= 0.80:
+                kept.pop()
+                continue
+        break
+
+    new_total = sum(len(_txt(b)) for b in kept)
+    if new_total < total_chars * 0.35:
+        return xhtml
+    # Check if there was bare unwrapped trailing text after the last matched block
+    last_end = 0
+    for m in TOP_BLOCK_RE.finditer(xhtml):
+        last_end = m.end()
+    trailing_bare = xhtml[last_end:].strip()
+    if trailing_bare and TAIL_CUTOFF_RE.search(_txt(trailing_bare)):
+        return "\n".join(kept).strip()
+    if len(kept) == len(blocks):
+        return xhtml
+    return "\n".join(kept).strip()
+
+
 class RichXHTMLBuilder(HTMLParser):
     def __init__(self, base_url: str, inline_svgs: dict[str, bytes] | None = None, img_prefix: str = "img") -> None:
         super().__init__(convert_charrefs=True)
@@ -527,7 +690,7 @@ class RichXHTMLBuilder(HTMLParser):
         self.img_prefix = img_prefix
         self.out: list[str] = []
         self.stack: list[str] = []
-        self.skip_depth = 0
+        self.skip_tags: list[str] = []
         self.images: list[dict[str, Any]] = []
         self._url_to_href: dict[str, str] = {}
         self._picture_src: str | None = None
@@ -545,8 +708,6 @@ class RichXHTMLBuilder(HTMLParser):
         else:
             res = download_and_optimize_image(url, referer=self.base_url)
         if not res:
-            if alt and alt != "Grafico SVG":
-                self.out.append(f'<p class="img-alt">[{html.escape(alt)}]</p>')
             return
         data, ext, mime, w, h, pil_gray = res
         idx = len(self.images) + 1
@@ -577,14 +738,32 @@ class RichXHTMLBuilder(HTMLParser):
                 f'<figure class="art-fig"><img class="art-img" src="{href}" alt="{html.escape(alt, quote=True)}"/>{cap_blk}</figure>'
             )
 
+    @staticmethod
+    def _is_small_or_icon_img(adict: dict[str, str | None], alt: str) -> bool:
+        cls_id = f"{adict.get('class') or ''} {adict.get('id') or ''}"
+        if re.search(r"\b(icon|logo|avatar|emoji|smilie|badge|share|social|spinner|loading|placeholder)\b", cls_id, re.I):
+            return True
+        if alt and ICON_ALT_RE.match(alt):
+            return True
+        for k, limit in (("width", 140), ("height", 100)):
+            val = adict.get(k)
+            if val:
+                m = re.match(r"^\s*(\d+)", str(val))
+                if m and 0 < int(m.group(1)) < limit:
+                    return True
+        return False
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
-        if t in SKIP_CONTENT_TAGS:
-            self.skip_depth += 1
-            return
-        if self.skip_depth > 0:
+        if self.skip_tags:
+            if t not in VOID_TAGS and t not in ("img", "source", "meta", "link", "input", "hr", "br"):
+                self.skip_tags.append(t)
             return
         adict = {k.lower(): v for k, v in attrs}
+        cls_id = f"{adict.get('class') or ''} {adict.get('id') or ''}".strip()
+        if t in SKIP_CONTENT_TAGS or (t in ("div", "section", "ul", "aside", "nav", "footer") and cls_id and BOILERPLATE_CLASS_RE.search(cls_id)):
+            self.skip_tags.append(t)
+            return
         if t == "picture":
             self._picture_src = None
             return
@@ -595,7 +774,7 @@ class RichXHTMLBuilder(HTMLParser):
             src = _pick_src_from_attrs(adict, self.base_url) or self._picture_src
             self._picture_src = None
             alt = (adict.get("alt") or adict.get("title") or "").strip()
-            if src:
+            if src and not self._is_small_or_icon_img(adict, alt):
                 self._embed_img(src, alt)
             return
         if t not in ALLOWED_TAGS:
@@ -613,7 +792,7 @@ class RichXHTMLBuilder(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
-        if self.skip_depth > 0:
+        if self.skip_tags:
             return
         adict = {k.lower(): v for k, v in attrs}
         if t == "source" and self._picture_src is None:
@@ -624,19 +803,21 @@ class RichXHTMLBuilder(HTMLParser):
             src = _pick_src_from_attrs(adict, self.base_url) or self._picture_src
             self._picture_src = None
             alt = (adict.get("alt") or adict.get("title") or "").strip()
-            if src:
+            if src and not self._is_small_or_icon_img(adict, alt):
                 self._embed_img(src, alt)
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in SKIP_CONTENT_TAGS:
-            if self.skip_depth > 0:
-                self.skip_depth -= 1
+        if self.skip_tags:
+            if t in self.skip_tags:
+                while self.skip_tags:
+                    if self.skip_tags.pop() == t:
+                        break
             return
         if t == "picture":
             self._picture_src = None
             return
-        if self.skip_depth > 0 or t not in ALLOWED_TAGS or t in VOID_TAGS:
+        if t not in ALLOWED_TAGS or t in VOID_TAGS:
             return
         if t in self.stack:
             while self.stack:
@@ -646,14 +827,14 @@ class RichXHTMLBuilder(HTMLParser):
                     break
 
     def handle_data(self, data: str) -> None:
-        if self.skip_depth > 0:
+        if self.skip_tags:
             return
         self.out.append(html.escape(data))
 
     def get_xhtml(self) -> str:
         while self.stack:
             self.out.append(f"</{self.stack.pop()}>")
-        body = "".join(self.out).strip()
+        body = clean_trailing_junk("".join(self.out).strip())
         return body if body else "<p>(Articolo senza testo estraibile)</p>"
 
 
@@ -696,7 +877,7 @@ article h2 {
 }
 article h3, article h4 { font-size: 1.05em; margin: 1em 0 0.35em 0; page-break-after: avoid; }
 figure.art-fig { margin: 0.9em 0; padding: 0; text-align: center; page-break-inside: avoid; }
-img.art-img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+img.art-img { max-width: 100%; max-height: 68vh; width: auto; height: auto; display: block; margin: 0 auto; }
 figcaption, .fig-cap {
   display: block; font-family: sans-serif; font-size: 0.76em;
   font-style: italic; color: #333; margin-top: 0.35em; text-align: center;
