@@ -51,8 +51,8 @@ KEYGEN = "/data/data/com.termux/files/usr/bin/ssh-keygen"
 CONFIG = "/data/data/com.termux/files/home/.ssh/config"
 HOSTKEY = os.environ.get("KINDLE_HOSTKEY", "SHA256:REPLACE_WITH_YOUR_KINDLE_SSH_HOSTKEY")
 
-OFFLINE_MIN_SLEEP = int(os.environ.get("KINDLE_RELAY_MIN_SLEEP", "60"))
-OFFLINE_MAX_SLEEP = int(os.environ.get("KINDLE_RELAY_MAX_SLEEP", "180"))
+OFFLINE_MIN_SLEEP = int(os.environ.get("KINDLE_RELAY_MIN_SLEEP", "20"))
+OFFLINE_MAX_SLEEP = int(os.environ.get("KINDLE_RELAY_MAX_SLEEP", "60"))
 FULL_SCAN_INTERVAL = int(os.environ.get("KINDLE_RELAY_FULL_SCAN_SEC", "600"))
 CONNECTED_CHECK_SEC = int(os.environ.get("KINDLE_RELAY_CONNECTED_CHECK_SEC", "45"))
 SSH_ALIVE_INTERVAL = os.environ.get("KINDLE_RELAY_SSH_ALIVE", "60")
@@ -137,7 +137,7 @@ def discover(allow_full_scan=False):
         try:
             if ipaddress.ip_address(last_ip) in net:
                 tried.add(last_ip)
-                found = candidate(last_ip, connect_timeout=1.5)
+                found = candidate(last_ip, connect_timeout=2.5)
                 if found:
                     return found
         except ValueError:
@@ -234,18 +234,23 @@ def main():
         ]
         tunnel = subprocess.Popen(command)
         ACTIVE_TUNNEL = tunnel
+        miss_count = 0
         while tunnel.poll() is None:
             time.sleep(CONNECTED_CHECK_SEC)
-            if not candidate(host):
-                tunnel.terminate()
-                try:
-                    tunnel.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    tunnel.kill()
-                    tunnel.wait()
-                break
-        print("Tunnel ended; retry in 30s", flush=True)
-        time.sleep(30)
+            if candidate(host, connect_timeout=2.5):
+                miss_count = 0
+            else:
+                miss_count += 1
+                if miss_count >= 3:
+                    tunnel.terminate()
+                    try:
+                        tunnel.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        tunnel.kill()
+                        tunnel.wait()
+                    break
+        print("Tunnel ended; retry in 15s", flush=True)
+        time.sleep(15)
 
 
 if __name__ == "__main__":

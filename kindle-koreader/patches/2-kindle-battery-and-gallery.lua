@@ -2,7 +2,7 @@
 -- Applied once (respects any future manual user changes in KOReader settings).
 -- Rollback: delete this patch file.
 
-local marker = "kindle_battery_and_gallery_v1"
+local marker = "kindle_battery_and_gallery_v2"
 if G_reader_settings:isTrue(marker) then return end
 
 -- 1. Battery conservation:
@@ -13,14 +13,13 @@ G_reader_settings:saveSetting("autodim_starttime_minutes", 2)
 G_reader_settings:saveSetting("autodim_duration_seconds", 5)
 G_reader_settings:saveSetting("autodim_fraction", 20)
 
--- Enable AutoStandby between page turns (saves significant CPU idle power on Kindle)
+-- Keep AutoStandby disabled while reading so Kindle Wi-Fi/SSH stays responsive for 1-tap sync
+-- (Auto-Suspend at 10 min already puts CPU + Wi-Fi into deep sleep when idle).
 local ok_ls, LuaSettings = pcall(require, "luasettings")
 local ok_ds, DataStorage = pcall(require, "datastorage")
 if ok_ls and ok_ds and LuaSettings and DataStorage then
     local as_cfg = LuaSettings:open(DataStorage:getSettingsDir() .. "/autostandby.lua")
-    as_cfg:saveSetting("forbidden", false)
-    as_cfg:saveSetting("min", 4)
-    as_cfg:saveSetting("max", 12)
+    as_cfg:saveSetting("forbidden", true)
     as_cfg:flush()
 end
 
