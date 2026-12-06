@@ -9,6 +9,7 @@ local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local JSON = require("json")
+local NetworkMgr = require("ui/network/manager")
 local TextViewer = require("ui/widget/textviewer")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -273,56 +274,60 @@ function MinifluxSync:currentDocTitle()
 end
 
 function MinifluxSync:triggerSync(on_done)
-    local wait_msg = InfoMessage:new{ text = _("Sincronizzazione RSS in corso…") }
-    UIManager:show(wait_msg)
-    UIManager:forceRePaint()
-    UIManager:scheduleIn(0.1, function()
-        local res, err = self:apiPost("/sync", {}, 120)
-        UIManager:close(wait_msg)
-        if err then
-            UIManager:show(InfoMessage:new{ text = "Sync fallita:\n" .. err, timeout = 5 })
-            return
-        end
-        if res.skipped then
-            UIManager:show(InfoMessage:new{ text = "Sincronizzazione già in corso su Proxmox.", timeout = 3 })
-            return
-        end
-        self:refreshFileManager()
-        Catalog.invalidate()
-        local msg = string.format(
-            "Sync completata!\n• Nuovi caricati: %d\n• Segnati letti: %d\n• Rimossi dal Kindle: %d\n• Evidenziazioni salvate: %d",
-            tonumber(res.uploaded) or 0,
-            tonumber(res.marked_read) or 0,
-            tonumber(res.removed) or 0,
-            tonumber(res.archived_highlights) or 0
-        )
-        UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
-        if on_done then on_done(res) end
+    NetworkMgr:runWhenOnline(function()
+        local wait_msg = InfoMessage:new{ text = _("Sincronizzazione RSS in corso…") }
+        UIManager:show(wait_msg)
+        UIManager:forceRePaint()
+        UIManager:scheduleIn(0.1, function()
+            local res, err = self:apiPost("/sync", {}, 120)
+            UIManager:close(wait_msg)
+            if err then
+                UIManager:show(InfoMessage:new{ text = "Sync fallita:\n" .. err, timeout = 5 })
+                return
+            end
+            if res.skipped then
+                UIManager:show(InfoMessage:new{ text = "Sincronizzazione già in corso su Proxmox.", timeout = 3 })
+                return
+            end
+            self:refreshFileManager()
+            Catalog.invalidate()
+            local msg = string.format(
+                "Sync completata!\n• Nuovi caricati: %d\n• Segnati letti: %d\n• Rimossi dal Kindle: %d\n• Evidenziazioni salvate: %d",
+                tonumber(res.uploaded) or 0,
+                tonumber(res.marked_read) or 0,
+                tonumber(res.removed) or 0,
+                tonumber(res.archived_highlights) or 0
+            )
+            UIManager:show(InfoMessage:new{ text = msg, timeout = 3 })
+            if on_done then on_done(res) end
+        end)
     end)
 end
 
 function MinifluxSync:triggerDaily(on_done)
-    local wait_msg = InfoMessage:new{ text = _("Generazione Edizione Quotidiana in corso…") }
-    UIManager:show(wait_msg)
-    UIManager:forceRePaint()
-    UIManager:scheduleIn(0.1, function()
-        local res, err = self:apiPost("/daily", { max_items = 24 }, 150)
-        UIManager:close(wait_msg)
-        if err then
-            UIManager:show(InfoMessage:new{ text = "Errore Edizione Quotidiana:\n" .. err, timeout = 5 })
-            return
-        end
-        self:refreshFileManager()
-        Catalog.invalidate()
-        local msg = string.format(
-            "Rassegna %s pronta!\n• %d articoli · %d immagini/grafici\n• ~%d min di lettura",
-            tostring(res.date or ""),
-            tonumber(res.articles) or 0,
-            tonumber(res.images) or 0,
-            tonumber(res.total_mins) or 0
-        )
-        UIManager:show(InfoMessage:new{ text = msg, timeout = 4 })
-        if on_done then on_done(res) end
+    NetworkMgr:runWhenOnline(function()
+        local wait_msg = InfoMessage:new{ text = _("Generazione Edizione Quotidiana in corso…") }
+        UIManager:show(wait_msg)
+        UIManager:forceRePaint()
+        UIManager:scheduleIn(0.1, function()
+            local res, err = self:apiPost("/daily", { max_items = 24 }, 150)
+            UIManager:close(wait_msg)
+            if err then
+                UIManager:show(InfoMessage:new{ text = "Errore Edizione Quotidiana:\n" .. err, timeout = 5 })
+                return
+            end
+            self:refreshFileManager()
+            Catalog.invalidate()
+            local msg = string.format(
+                "Rassegna %s pronta!\n• %d articoli · %d immagini/grafici\n• ~%d min di lettura",
+                tostring(res.date or ""),
+                tonumber(res.articles) or 0,
+                tonumber(res.images) or 0,
+                tonumber(res.total_mins) or 0
+            )
+            UIManager:show(InfoMessage:new{ text = msg, timeout = 4 })
+            if on_done then on_done(res) end
+        end)
     end)
 end
 
