@@ -454,9 +454,7 @@ def build_atom_feed(limit: int = 100, db_path: Path = DOSSIERS_DB) -> str:
         author_name = ", ".join(feeds[:4]) + (f" (+{len(feeds)-4})" if len(feeds) > 4 else "")
         if not author_name:
             author_name = "Dossier Raggruppati"
-        is_en_entry = "Grouped Sources (" in shtml
-        src_lbl = "sources" if is_en_entry else "fonti"
-        disp_title = f"[{n_srcs} {src_lbl}] {title}" if not title.startswith("[") else title
+        disp_title = title
         # Keep clean editorial headline without (vN) noise
         link = f"{PUBLIC_BASE_URL}/dossier/{cid}?v={ver}"
         parts.extend([
