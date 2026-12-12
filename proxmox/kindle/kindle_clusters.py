@@ -424,9 +424,10 @@ def compute_and_cache_embeddings(conn, entries: list[dict[str, Any]]) -> dict[in
     for e in entries:
         eid = int(e["id"])
         title = html.unescape(e.get("title") or "").strip()
+        title_emb = re.sub(r"^(?:show|ask|tell|launch)\s+hn\s*[:\-–—]\s*", "", title, flags=re.I).strip() or title
         plain = strip_html(e.get("content") or "")
         body_clean = "" if (len(plain) < 40 or plain.lower() in ("comments", "commenti")) else plain[:420]
-        doc = f"title: {title} | text: {body_clean}" if body_clean else f"title: {title}"
+        doc = f"title: {title_emb} | text: {body_clean}" if body_clean else f"title: {title_emb}"
         th = hashlib.sha1(doc.encode("utf-8")).hexdigest()
         if eid in existing and existing[eid][0] == th:
             vecs[eid] = bytes_to_vec(existing[eid][1])
@@ -482,11 +483,15 @@ def compute_and_cache_embeddings(conn, entries: list[dict[str, Any]]) -> dict[in
 def detect_clusters(
     entries: list[dict[str, Any]],
     vecs: dict[int, array.array],
-    max_days: float = 7.0,
+    max_days: float = 21.0,
 ) -> list[dict[str, Any]]:
     """Precision cross-lingual IT<->EN clustering with anti-chaining centroid guard."""
     items = []
-    comic_re = re.compile(r"\b(peanuts|vignetta|striscia|xkcd|oroscopo|horoscope|cruciverba|wordle)\b", re.I)
+    comic_re = re.compile(
+        r"\b(peanuts|vignetta|striscia|xkcd|oroscopo|horoscope|cruciverba|wordle|"
+        r"le prime pagine di oggi|evening post|le canzoni|un regalo al giorno)\b",
+        re.I,
+    )
     for e in entries:
         eid = int(e["id"])
         if eid not in vecs:
@@ -527,20 +532,19 @@ def detect_clusters(
             if tsi and aj["ts"] and (tsi - aj["ts"]) > max_gap_sec:
                 break
             sim = dot_vec(vi, aj["vec"])
-            if sim < 0.72:
+            if sim < 0.63:
                 continue
             shared_ents = ai["ents"] & aj["ents"]
             t_union = ai["ttoks"] | aj["ttoks"]
             t_jacc = (len(ai["ttoks"] & aj["ttoks"]) / len(t_union)) if t_union else 0.0
             same_hn = (ai["feed"].lower() == "hacker news" and aj["feed"].lower() == "hacker news")
             if same_hn:
-                is_match = (t_jacc >= 0.72 and sim >= 0.84)
+                is_match = (sim >= 0.78) or (sim >= 0.71 and len(shared_ents) >= 1)
             else:
                 is_match = (
-                    (sim >= 0.855)
-                    or (sim >= 0.78 and len(shared_ents) >= 1)
-                    or (sim >= 0.73 and len(shared_ents) >= 2)
-                    or (t_jacc >= 0.70 and sim >= 0.73)
+                    (sim >= 0.74)
+                    or (sim >= 0.65 and len(shared_ents) >= 1)
+                    or (t_jacc >= 0.65 and sim >= 0.63)
                 )
             if is_match:
                 edges.append((sim, i, j))
@@ -559,26 +563,26 @@ def detect_clusters(
             cluster_of[i] = cid
             cluster_of[j] = cid
         elif ci != -1 and cj == -1:
-            if dot_vec(items[j]["vec"], centroids[ci]) >= 0.75:
+            if len(clusters_idx[ci]) < 15 and dot_vec(items[j]["vec"], centroids[ci]) >= 0.64:
                 clusters_idx[ci].append(j)
                 centroids[ci] = mean_vec([items[k]["vec"] for k in clusters_idx[ci]])
                 cluster_of[j] = ci
         elif ci == -1 and cj != -1:
-            if dot_vec(items[i]["vec"], centroids[cj]) >= 0.75:
+            if len(clusters_idx[cj]) < 15 and dot_vec(items[i]["vec"], centroids[cj]) >= 0.64:
                 clusters_idx[cj].append(i)
                 centroids[cj] = mean_vec([items[k]["vec"] for k in clusters_idx[cj]])
                 cluster_of[i] = cj
         elif ci != cj:
             csim = dot_vec(centroids[ci], centroids[cj])
             merged = clusters_idx[ci] + clusters_idx[cj]
-            if len(merged) <= 22:
+            if len(merged) <= 20:
                 ents_i = set().union(*(items[k]["ents"] for k in clusters_idx[ci]))
                 ents_j = set().union(*(items[k]["ents"] for k in clusters_idx[cj]))
                 shared_c = ents_i & ents_j
-                can_merge = (csim >= 0.80) or (csim >= 0.69 and len(shared_c) >= 2)
+                can_merge = (csim >= 0.74) or (csim >= 0.65 and len(shared_c) >= 2)
                 if can_merge:
                     mc = mean_vec([items[k]["vec"] for k in merged])
-                    floor = 0.66 if len(shared_c) >= 2 else 0.73
+                    floor = 0.61 if len(shared_c) >= 2 else 0.65
                     if all(dot_vec(items[k]["vec"], mc) >= floor for k in merged):
                         clusters_idx[ci] = merged
                         centroids[ci] = mc
@@ -765,7 +769,7 @@ def handle_late_arrivals(
     mf: krs.MinifluxClient,
     entries: list[dict[str, Any]],
     vecs: dict[int, array.array],
-    max_days: float = 7.0,
+    max_days: float = 21.0,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[int]]:
     pub_rows = conn.execute(
         "SELECT * FROM clusters WHERE status='published' AND centroid IS NOT NULL ORDER BY updated_at DESC LIMIT 120"
@@ -1351,7 +1355,7 @@ def main() -> int:
             cluster_indices=idxs,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0 if res.get("ok") else 1
+        return 0 if (res.get("ok") or res.get("error") == "already_running") else 1
     if args.cmd == "undo":
         res = undo_cluster(args.cluster_id)
         print(json.dumps(res, ensure_ascii=False, indent=2))
