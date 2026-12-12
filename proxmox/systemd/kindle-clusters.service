@@ -7,5 +7,5 @@ Type=oneshot
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=400%
-MemoryMax=6G
+MemoryMax=7G
 ExecStart=/srv/kindle/venv/bin/python /srv/kindle/kindle_clusters.py run --mode auto --limit 8
