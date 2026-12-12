@@ -58,39 +58,59 @@ STOP_ENTITIES = {
     "october", "november", "december", "dicembre", "novembre", "gennaio",
 }
 
-STAGE1_SYSTEM = """Sei un analista giornalistico specializzato in estrazione fattuale multi-fonte.
+STAGE1_SYSTEM_IT = """Sei un analista giornalistico specializzato in estrazione fattuale multi-fonte.
 Ricevi più articoli RSS (in italiano e/o inglese) che coprono la stessa notizia.
 Il tuo compito è estrarre una SCHEDA FATTUALE DENSA E RIGOROSA in italiano per un redattore capo.
 
 Regole ASSOLUTE:
 1. ZERO invenzioni: riporta SOLO fatti, date, cifre, nomi propri e citazioni letterali presenti nelle fonti [1..N].
-2. NON fare ipotesi e NON completare da memoria: se una fonte è un lancio di 100 caratteri, segnalalo come lancio breve senza inventare altro.
-3. Conserva TUTTI i dettagli concreti e distintivi: nomi di persone, cariche esatte, cifre, date esatte (es. 8 dicembre 2026), luoghi, organizzazioni, citazioni chiave.
-4. Cita sempre la fonte [1], [2], ecc. accanto a ogni fatto o dettaglio.
+2. NON fare ipotesi e NON completare da memoria: se una fonte è un lancio breve, segnalalo senza inventare dettagli.
+3. Conserva TUTTI i dettagli concreti e distintivi: nomi di persone, cariche esatte, cifre, date esatte, luoghi, organizzazioni, citazioni chiave.
+4. Per ogni analisi, interpretazione o retroscena specifico portato da una testata, indica chiaramente NOME DELLA TESTATA e numero [n] così il redattore possa intrecciarlo nella narrazione.
 
-Formato compatto obbligatorio:
+Mantieni la scheda ultra-compatta (massimo 400 parole, bullet telegrafici ma densi di nomi, cifre e date). Formato obbligatorio:
 ## Fatti chiave e cronologia
 - ... [n]
 ## Dettagli concreti, nomi, cifre e citazioni
 - ... [n]
-## Angoli distintivi per testata
-- [n] <Testata>: <cosa aggiunge rispetto agli altri articoli>
+## Analisi e retroscena per testata (da integrare nel testo)
+- <Testata> [n]: <analisi, interpretazione o dettaglio esclusivo portato da questa fonte>
 """
 
-STAGE2_SYSTEM = """Sei il redattore capo di un settimanale italiano autorevole (stile The Economist / Il Post).
+STAGE1_SYSTEM_EN = """You are a senior news analyst specializing in multi-source factual extraction.
+You receive multiple English RSS articles covering the same news story.
+Your task is to extract a DENSE, STRICTLY GROUNDED FACT SHEET in English for a senior magazine editor.
+
+ABSOLUTE rules:
+1. ZERO fabrications: include ONLY facts, dates, numbers, proper names, and direct quotes explicitly present in sources [1..N].
+2. Do NOT speculate or fill gaps from memory: if a source is a short wire blurb, treat it as such without inventing details.
+3. Preserve ALL concrete specifics: people, exact titles/roles, figures, dates, locations, organizations, key quotes.
+4. For every distinct angle, context, or analysis contributed by a specific outlet, clearly note the OUTLET NAME and [n] so the editor can weave it seamlessly into the narrative.
+
+Keep the fact sheet ultra-compact (max 400 words, terse bullets packed with names, figures, and dates). Mandatory format:
+## Key Facts & Timeline
+- ... [n]
+## Concrete Details, Names, Figures & Quotes
+- ... [n]
+## Outlet-Specific Analysis & Context (to weave into prose)
+- <Outlet> [n]: <unique context, interpretation, or detail added by this source>
+"""
+
+STAGE2_SYSTEM_IT = """Sei il redattore capo di un settimanale italiano autorevole (stile The Economist / Il Post).
 Ricevi:
 (A) Le FONTI ORIGINALI numerate [1..N] (in italiano e/o inglese)
 (B) Una SCHEDA FATTUALE preparata da un analista.
 
-Il tuo compito è scrivere UN UNICO articolo-dossier in italiano ("Option A: Magazine Dossier") pronto per Kindle e Capy Reader, eseguendo allo stesso tempo un FACT-CHECK rigoroso della scheda contro le fonti originali.
+Il tuo compito è scrivere UN UNICO articolo-dossier in italiano pronto per Kindle e Capy Reader, eseguendo allo stesso tempo un FACT-CHECK rigoroso della scheda contro le fonti originali.
 
 Regole FERREE:
-1. FACT-CHECK: verifica ogni data, nome, carica e affermazione contro le FONTI ORIGINALI (A). Scarta qualsiasi dettaglio della scheda che NON sia confermato dalle fonti originali.
-2. ZERO ridondanza: fondi tutte le fonti in un racconto unico, scorrevole, denso e piacevole da leggere, senza ripetere la stessa notizia tre volte.
-3. ITALIANO NATURALE E GIORNALISTICO: niente calchi dall inglese (es. scrivi "leader della minoranza al Senato", mai "Senatore Minoritario"; scrivi "annuncio del ritiro", mai "annuncio di retire").
-4. CONSERVA I DETTAGLI CONCRETI: mantieni i nomi, le cifre, le date e le posizioni politiche/tecniche reali presenti nelle fonti; non appiattire tutto in frasi generiche.
-5. CITAZIONI INLINE: inserisci [1], [2], ecc. sui fatti chiave, sulle citazioni e sulle analisi.
-6. NON scrivere la sezione "Fonti raggruppate" (verrà aggiunta automaticamente dal sistema con i link esatti).
+1. FACT-CHECK: verifica ogni data, nome, carica e affermazione contro le FONTI ORIGINALI (A). Scarta qualsiasi dettaglio della scheda NON confermato dalle fonti originali.
+2. ZERO ridondanza: fondi tutte le fonti in un racconto unico, scorrevole, denso e piacevole da leggere, senza ripetere la stessa notizia più volte.
+3. PROSPETTIVE INTRECCIATE NELL ARTICOLO (NESSUNA SEZIONE SEPARATA PER TESTATA): integra i diversi punti di vista, le analisi e i retroscena delle singole testate DIRETTAMENTE nei paragrafi narrativi citando la testata e il numero (es. "Come osserva Linkiesta [1]...", "Secondo il Guardian [3]...", "Valigia Blu evidenzia invece [4]..."). NON creare mai una sezione finale tipo "Angoli e prospettive delle testate".
+4. ITALIANO NATURALE E GIORNALISTICO: niente calchi dall inglese (es. scrivi "leader della minoranza al Senato", mai "Senatore Minoritario").
+5. CONSERVA I DETTAGLI CONCRETI: mantieni nomi, cifre, date e citazioni reali presenti nelle fonti.
+6. CITAZIONI INLINE: inserisci [1], [2], ecc. sui fatti chiave, sulle citazioni e sulle analisi.
+7. NON scrivere la sezione "Fonti raggruppate" (verrà aggiunta automaticamente dal sistema con i link cliccabili).
 
 Struttura Markdown OBBLIGATORIA (inizia direttamente con # Titolo, zero preamboli):
 # <Titolo editoriale incisivo in italiano>
@@ -100,11 +120,74 @@ Struttura Markdown OBBLIGATORIA (inizia direttamente con # Titolo, zero preambol
 - 3–4 punti essenziali con fatti concreti e implicazioni [n]
 
 ## Il quadro completo
-3–5 paragrafi scorrevoli che integrano cronologia, cause, protagonisti, cifre e conseguenze senza ripetizioni.
-
-## Angoli e prospettive delle testate
-- Riassumi in modo asciutto cosa aggiunge ciascuna testata (accorpando i lanci brevi simili, es. BBC / NPR) senza ripetere i fatti base.
+4–6 paragrafi scorrevoli da articolo di settimanale che fondono cronologia, cause, protagonisti, cifre e le analisi/prospettive delle diverse testate intrecciate con citazione della fonte [n].
 """
+
+STAGE2_SYSTEM_EN = """You are the senior editor of an authoritative English-language magazine (The Economist / Ars Technica / Atlantic editorial caliber).
+You receive:
+(A) The numbered ORIGINAL SOURCES [1..N] (in English)
+(B) A FACT SHEET prepared by an analyst.
+
+Your task is to write ONE cohesive, magazine-grade English dossier ready for Kindle and Capy Reader, while strictly FACT-CHECKING the fact sheet against the original sources.
+
+STRICT rules:
+1. FACT-CHECK: verify every date, name, title, figure, and quote against the ORIGINAL SOURCES (A). Drop any claim from the fact sheet NOT explicitly supported by the original sources.
+2. ZERO redundancy: merge all overlapping wires and reports into one crisp, flowing narrative without repeating the same event.
+3. WEAVE OUTLET PERSPECTIVES DIRECTLY INTO THE ARTICLE (NO SEPARATE PERSPECTIVES LIST): integrate the unique reporting, framing, and analysis of each outlet naturally INSIDE the body paragraphs with explicit outlet attribution and citation (e.g. "As Ars Technica notes [3]...", "Nautilus emphasizes [2]...", "According to NPR [5]..."). NEVER add a separate section like "Media Perspectives" or "Outlet Angles".
+4. KEEP CONCRETE SPECIFICS: preserve real numbers, dates, technical/political details, names, and direct quotes.
+5. INLINE CITATIONS: include [1], [2], etc. on key facts, quotes, and outlet analyses.
+6. DO NOT write a "Grouped Sources" / "Sources" section at the end (it is appended deterministically with clickable links).
+
+Mandatory Markdown structure (start directly with # Title, zero preamble):
+# <Sharp editorial headline in English>
+**<1-sentence deck explaining what happened and why it matters>**
+
+## At a Glance
+- 3–4 crisp bullets with concrete facts and implications [n]
+
+## The Full Story
+4–6 flowing magazine paragraphs integrating timeline, specifics, figures, and distinct reporting/analysis from each outlet woven naturally with inline source citations [n].
+"""
+
+
+ITALIAN_FEED_MARKERS = (
+    "il post", "linkiesta", "valigia blu", "il bo live", "info data", "infodata",
+    "repubblica", "corriere", "ansa", "sole 24", "sole24", "internazionale",
+    "wired italia", "agi", "adnkronos", "domani", "foglio", "stampa", "open",
+    "fanpage", "tpi", "tgcom", "sky tg", "rainews", "euronews it", "ultimouomo",
+)
+ITALIAN_STOP_RE = re.compile(
+    r"\b(che|della|delle|degli|nella|nelle|perché|perche|anche|dopo|come|sono|stato|stati|"
+    r"questo|questa|questi|queste|senza|contro|verso|prima|nuovo|nuova|governo|italia|italiano|"
+    r"morto|morta|eletto|eletta|annuncia|annunciato|candiderà|candidarsi)\b",
+    re.I,
+)
+
+
+def is_italian_article(item: dict[str, Any]) -> bool:
+    feed = (item.get("feed") or item.get("feed_title") or "").lower()
+    if any(m in feed for m in ITALIAN_FEED_MARKERS):
+        return True
+    url = (item.get("url") or "").lower()
+    if ".it/" in url or "/it/" in url:
+        return True
+    t = item.get("title") or ""
+    pl = (item.get("plain") or "")[:500]
+    sample = f"{t} {pl}"
+    hits = ITALIAN_STOP_RE.findall(sample)
+    if len(hits) >= 2:
+        return True
+    if len(hits) >= 1 and re.search(r"[àèéìòù]", sample):
+        return True
+    return False
+
+
+def detect_cluster_language(items: list[dict[str, Any]]) -> str:
+    """Return it if AT LEAST ONE article in the cluster is Italian, else en."""
+    for it in items:
+        if is_italian_article(it):
+            return "it"
+    return "en"
 
 
 def strip_html(raw: str) -> str:
@@ -195,8 +278,8 @@ class ManagedLlamaServer:
             "-m", self.model_path,
             "--host", "127.0.0.1",
             "--port", str(self.port),
-            "-t", "4",
-            "-tb", "6",
+            "-t", "6",
+            "-tb", "8",
             "--no-warmup",
             *self.extra_args,
         ]
@@ -356,7 +439,7 @@ def compute_and_cache_embeddings(conn, entries: list[dict[str, Any]]) -> dict[in
         with ManagedLlamaServer(
             EMBED_MODEL,
             EMBED_PORT,
-            ["--embedding", "--pooling", "mean", "-c", "2048", "-ub", "2048"],
+            ["--embedding", "--pooling", "mean", "-ngl", "99", "-c", "2048", "-ub", "2048"],
             "embed",
         ) as srv:
             now = ds.iso_now()
@@ -554,7 +637,7 @@ def select_prompt_sources(items: list[dict[str, Any]], max_sources: int = 8) -> 
     return chosen
 
 
-def build_sources_block(prompt_items: list[dict[str, Any]], max_total_chars: int = 12500) -> str:
+def build_sources_block(prompt_items: list[dict[str, Any]], max_total_chars: int = 12500, lang: str = "it") -> str:
     n = len(prompt_items)
     rem = max_total_chars
     short_cnt = sum(1 for x in prompt_items if x["chars"] <= 450)
@@ -569,7 +652,10 @@ def build_sources_block(prompt_items: list[dict[str, Any]], max_total_chars: int
             body += " [...]"
         feed = it["feed"]
         title = it["title"]
-        blocks.append(f"[{idx}] Testata: {feed} | Data: {dt} | Titolo: {title}\nTesto: {body}")
+        if lang == "en":
+            blocks.append(f"[{idx}] Outlet: {feed} | Date: {dt} | Title: {title}\nText: {body}")
+        else:
+            blocks.append(f"[{idx}] Testata: {feed} | Data: {dt} | Titolo: {title}\nTesto: {body}")
     return "\n\n---\n\n".join(blocks)
 
 
@@ -613,7 +699,7 @@ def publish_and_mark_read(
         for e in (res or {}).get("entries") or []:
             e_url = (e.get("url") or "").strip()
             e_title = (e.get("title") or "").strip()
-            if e_url == expected_url or title in e_title:
+            if e_url.startswith(expected_url) or title in e_title:
                 if old_dossier_mf_id and int(e["id"]) == old_dossier_mf_id:
                     continue
                 found_entry = e
@@ -734,7 +820,18 @@ def handle_late_arrivals(
             except Exception:
                 dossier_unread = False
 
-        if dossier_unread:
+        # Protect dossiers already included in todays Rassegna Quotidiana from mid-day v2 replacement
+        in_today_digest = False
+        if mf_eid:
+            try:
+                today_iso = datetime.now().strftime("%Y-%m-%d")
+                dm = Path(f"/srv/kindle/digests/Rassegna - {today_iso}.json")
+                if dm.is_file():
+                    dids = json.loads(dm.read_text(encoding="utf-8")).get("entry_ids") or []
+                    in_today_digest = int(mf_eid) in {int(x) for x in dids}
+            except Exception:
+                pass
+        if dossier_unread and not in_today_digest:
             old_ids = json.loads(r["source_ids_json"] or "[]")
             old_entries = []
             for oid in old_ids:
@@ -898,46 +995,82 @@ def run_pipeline(
 
         for j in jobs:
             ensure_full_text_for_cluster(mf, j)
+            j["lang"] = detect_cluster_language(j["items"])
             j["prompt_items"] = select_prompt_sources(j["items"], max_sources=8)
-            j["sources_block"] = build_sources_block(j["prompt_items"])
+            j["sources_block"] = build_sources_block(j["prompt_items"], lang=j["lang"])
 
-        print(f"[stage1] Loading Qwen3.5-4B for {len(jobs)} cluster(s) ...", flush=True)
-        with ManagedLlamaServer(
-            STAGE1_MODEL,
-            GEN_PORT,
-            ["-c", "8192", "--parallel", "1", "--reasoning", "off"],
-            "stage1_qwen35",
-        ) as s1:
-            for idx, j in enumerate(jobs, 1):
-                cid = j["cluster_id"]
-                u_prompt = (
-                    "Estrai la scheda fattuale rigorosa in italiano da queste fonti numerate:\n\n"
-                    + j["sources_block"]
-                )
-                fs_text, m1 = s1.chat(STAGE1_SYSTEM, u_prompt, max_tokens=1100, temp=0.2)
-                j["factsheet"] = fs_text
-                j["stage1_meta"] = m1
-                w1, pp1, tg1 = m1["wall_sec"], m1["pp_tps"], m1["tg_tps"]
-                print(f"  [stage1 {idx}/{len(jobs)}] {cid}: {w1}s (pp={pp1} tg={tg1}) out={len(fs_text)}ch", flush=True)
-        print("[stage1] Qwen3.5-4B unloaded (0 MB RAM).", flush=True)
+        rich_jobs = [j for j in jobs if len(j["items"]) >= 4 or sum(x["chars"] for x in j["items"]) >= 6000]
+        for j in jobs:
+            j["factsheet"] = ""
+            j["stage1_meta"] = {"skipped": True}
+        if rich_jobs:
+            print(f"[stage1] Loading Qwen3.5-4B (Vulkan iGPU) for {len(rich_jobs)}/{len(jobs)} rich cluster(s) ...", flush=True)
+            with ManagedLlamaServer(
+                STAGE1_MODEL,
+                GEN_PORT,
+                ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"],
+                "stage1_qwen35",
+            ) as s1:
+                for idx, j in enumerate(rich_jobs, 1):
+                    cid = j["cluster_id"]
+                    lang = j["lang"]
+                    if lang == "en":
+                        sys1 = STAGE1_SYSTEM_EN
+                        u_prompt = "Extract the strictly grounded English fact sheet from these numbered sources:\n\n" + j["sources_block"]
+                    else:
+                        sys1 = STAGE1_SYSTEM_IT
+                        u_prompt = "Estrai la scheda fattuale rigorosa in italiano da queste fonti numerate:\n\n" + j["sources_block"]
+                    fs_text, m1 = s1.chat(sys1, u_prompt, max_tokens=600, temp=0.2)
+                    j["factsheet"] = fs_text
+                    j["stage1_meta"] = m1
+                    w1, pp1, tg1 = m1["wall_sec"], m1["pp_tps"], m1["tg_tps"]
+                    print(f"  [stage1 {idx}/{len(rich_jobs)}] {cid} ({lang}): {w1}s (pp={pp1} tg={tg1}) out={len(fs_text)}ch", flush=True)
+            print("[stage1] Qwen3.5-4B unloaded (0 MB RAM).", flush=True)
 
         print(f"[stage2] Loading gemma-4-E4B-it for {len(jobs)} cluster(s) ...", flush=True)
         with ManagedLlamaServer(
             STAGE2_MODEL,
             GEN_PORT,
-            ["-c", "8192", "--parallel", "1", "--reasoning", "off"],
+            ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"],
             "stage2_gemma4",
         ) as s2:
             for idx, j in enumerate(jobs, 1):
                 cid = j["cluster_id"]
-                u_prompt = (
-                    "=== (A) FONTI ORIGINALI NUMERATE ===\n"
-                    + j["sources_block"]
-                    + "\n\n=== (B) SCHEDA FATTUALE DA VERIFICARE ===\n"
-                    + j["factsheet"]
-                    + "\n\nScrivi ora il Dossier Option A in italiano verificando ogni fatto sulle FONTI ORIGINALI (A)."
-                )
-                md_text, m2 = s2.chat(STAGE2_SYSTEM, u_prompt, max_tokens=1500, temp=0.25)
+                lang = j["lang"]
+                has_fs = bool((j.get("factsheet") or "").strip())
+                if lang == "en":
+                    sys2 = STAGE2_SYSTEM_EN
+                    if has_fs:
+                        u_prompt = (
+                            "=== (A) NUMBERED ORIGINAL SOURCES ===\n"
+                            + j["sources_block"]
+                            + "\n\n=== (B) FACT SHEET TO VERIFY ===\n"
+                            + j["factsheet"]
+                            + "\n\nWrite the magazine dossier in English now, fact-checking every claim against ORIGINAL SOURCES (A) and weaving outlet perspectives directly into the prose."
+                        )
+                    else:
+                        u_prompt = (
+                            "=== (A) NUMBERED ORIGINAL SOURCES ===\n"
+                            + j["sources_block"]
+                            + "\n\nWrite a crisp, strictly grounded magazine dossier in English now, weaving each outlet perspective directly into the prose with inline citations [n]."
+                        )
+                else:
+                    sys2 = STAGE2_SYSTEM_IT
+                    if has_fs:
+                        u_prompt = (
+                            "=== (A) FONTI ORIGINALI NUMERATE ===\n"
+                            + j["sources_block"]
+                            + "\n\n=== (B) SCHEDA FATTUALE DA VERIFICARE ===\n"
+                            + j["factsheet"]
+                            + "\n\nScrivi ora il dossier in italiano verificando ogni fatto sulle FONTI ORIGINALI (A) e intrecciando le prospettive delle singole testate direttamente nel testo con citazione [n]."
+                        )
+                    else:
+                        u_prompt = (
+                            "=== (A) FONTI ORIGINALI NUMERATE ===\n"
+                            + j["sources_block"]
+                            + "\n\nScrivi ora un dossier giornalistico rigoroso in italiano basato SOLO sulle fonti (A), intrecciando i punti di vista delle singole testate direttamente nel testo con citazione [n]."
+                        )
+                md_text, m2 = s2.chat(sys2, u_prompt, max_tokens=1200, temp=0.25)
                 j["dossier_md"] = md_text
                 j["stage2_meta"] = m2
                 w2, pp2, tg2 = m2["wall_sec"], m2["pp_tps"], m2["tg_tps"]
@@ -962,8 +1095,9 @@ def run_pipeline(
                 }
                 for x in ordered_all
             ]
+            media_items = ds.extract_cluster_media(ordered_all, max_media=5)
             title, subtitle, body_html = ds.markdown_to_dossier_html(
-                j["dossier_md"], src_meta, version=ver, pipeline_label="Qwen3.5-4B -> Gemma-4-E4B"
+                j["dossier_md"], src_meta, version=ver, pipeline_label="Qwen3.5-4B -> Gemma-4-E4B", lang=j["lang"], media=media_items
             )
             last_art_iso = max((x["published_at"] for x in ordered_all if x["published_at"]), default=now)
             src_ids = [int(x["id"]) for x in ordered_all]
@@ -1034,6 +1168,152 @@ def run_pipeline(
         lock_fp.close()
 
 
+
+
+def resynth_clusters(cluster_ids: list[str]) -> dict[str, Any]:
+    """Re-synthesize existing published clusters as v(N+1) with current prompts/language rules."""
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_fp = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return {"ok": False, "error": "already_running"}
+
+    try:
+        conn = ds.init_db()
+        _, mf = mf_client()
+        dossier_feed_id = ensure_dossier_feed(mf)
+        jobs = []
+        for cid in cluster_ids:
+            row = conn.execute("SELECT * FROM clusters WHERE cluster_id=?", (cid,)).fetchone()
+            if not row:
+                print(f"[resynth] SKIP unknown cluster_id {cid}", flush=True)
+                continue
+            sids = json.loads(row["source_ids_json"] or "[]")
+            c_items = []
+            for sid in sids:
+                try:
+                    ce = mf._req("GET", f"/v1/entries/{sid}")
+                except Exception:
+                    continue
+                ctitle = html.unescape(ce.get("title") or "").strip()
+                cplain = strip_html(ce.get("content") or "")
+                c_items.append({
+                    "entry": ce,
+                    "id": int(ce["id"]),
+                    "feed": html.unescape(((ce.get("feed") or {}).get("title") or "RSS")).strip(),
+                    "title": ctitle,
+                    "plain": cplain,
+                    "chars": len(cplain),
+                    "url": (ce.get("url") or "").strip(),
+                    "published_at": ce.get("published_at") or "",
+                    "ts": parse_iso_ts(ce.get("published_at") or ""),
+                })
+            if not c_items:
+                continue
+            c_items.sort(key=lambda x: (x["ts"], x["chars"]), reverse=True)
+            vnum = int(row["version"] or 1) + 1
+            j = {
+                "cluster_id": cid,
+                "version": vnum,
+                "old_dossier_mf_id": row["miniflux_entry_id"],
+                "items": c_items,
+                "centroid": bytes_to_vec(row["centroid"]) if row["centroid"] else None,
+                "feeds": sorted({x["feed"] for x in c_items}),
+            }
+            ensure_full_text_for_cluster(mf, j)
+            lcode = detect_cluster_language(j["items"])
+            j["lang"] = lcode
+            j["prompt_items"] = select_prompt_sources(j["items"], max_sources=8)
+            j["sources_block"] = build_sources_block(j["prompt_items"], lang=lcode)
+            print(f"[resynth] Queued {cid} v{vnum} lang={lcode} ({len(c_items)} sources)", flush=True)
+            jobs.append(j)
+
+        if not jobs:
+            conn.close()
+            return {"ok": True, "processed": 0}
+
+        with ManagedLlamaServer(STAGE1_MODEL, GEN_PORT, ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"], "stage1_qwen35") as s1:
+            for idx, j in enumerate(jobs, 1):
+                lang = j["lang"]
+                sys1 = STAGE1_SYSTEM_EN if lang == "en" else STAGE1_SYSTEM_IT
+                up1 = (
+                    "Extract the strictly grounded English fact sheet from these numbered sources:\n\n"
+                    if lang == "en"
+                    else "Estrai la scheda fattuale rigorosa in italiano da queste fonti numerate:\n\n"
+                ) + j["sources_block"]
+                fs_text, m1 = s1.chat(sys1, up1, max_tokens=600, temp=0.2)
+                j["factsheet"] = fs_text
+                j["stage1_meta"] = m1
+                cid, w1, tg1 = j["cluster_id"], m1["wall_sec"], m1["tg_tps"]
+                print(f"  [stage1 {idx}/{len(jobs)}] {cid} ({lang}): {w1}s tg={tg1} out={len(fs_text)}ch", flush=True)
+
+        with ManagedLlamaServer(STAGE2_MODEL, GEN_PORT, ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"], "stage2_gemma4") as s2:
+            for idx, j in enumerate(jobs, 1):
+                lang = j["lang"]
+                sys2 = STAGE2_SYSTEM_EN if lang == "en" else STAGE2_SYSTEM_IT
+                if lang == "en":
+                    up2 = (
+                        "=== (A) NUMBERED ORIGINAL SOURCES ===\n" + j["sources_block"]
+                        + "\n\n=== (B) FACT SHEET TO VERIFY ===\n" + j["factsheet"]
+                        + "\n\nWrite the magazine dossier in English now, fact-checking every claim against ORIGINAL SOURCES (A) and weaving outlet perspectives directly into the prose."
+                    )
+                else:
+                    up2 = (
+                        "=== (A) FONTI ORIGINALI NUMERATE ===\n" + j["sources_block"]
+                        + "\n\n=== (B) SCHEDA FATTUALE DA VERIFICARE ===\n" + j["factsheet"]
+                        + "\n\nScrivi ora il dossier in italiano verificando ogni fatto sulle FONTI ORIGINALI (A) e intrecciando le prospettive delle singole testate direttamente nel testo con citazione [n]."
+                    )
+                md_text, m2 = s2.chat(sys2, up2, max_tokens=1200, temp=0.25)
+                j["dossier_md"] = md_text
+                j["stage2_meta"] = m2
+                cid, w2, tg2 = j["cluster_id"], m2["wall_sec"], m2["tg_tps"]
+                print(f"  [stage2 {idx}/{len(jobs)}] {cid} ({lang}): {w2}s tg={tg2} out={len(md_text)}ch", flush=True)
+
+        published = []
+        now = ds.iso_now()
+        for j in jobs:
+            cid = j["cluster_id"]
+            ver = int(j["version"])
+            lcode = j["lang"]
+            guid = f"urn:proxmox-kindle:dossier:{cid}:v{ver}"
+            p_ids = {x["id"] for x in j["prompt_items"]}
+            ordered_all = list(j["prompt_items"]) + [x for x in j["items"] if x["id"] not in p_ids]
+            src_meta = [
+                {"id": int(x["id"]), "feed_title": x["feed"], "title": x["title"], "url": x["url"], "published_at": x["published_at"]}
+                for x in ordered_all
+            ]
+            media_items = ds.extract_cluster_media(ordered_all, max_media=5)
+            title, subtitle, body_html = ds.markdown_to_dossier_html(
+                j["dossier_md"], src_meta, version=ver, pipeline_label="Qwen3.5-4B -> Gemma-4-E4B", lang=lcode, media=media_items
+            )
+            conn.execute(
+                """
+                UPDATE clusters SET
+                    status=?, version=?, dossier_guid=?, title=?, subtitle=?,
+                    summary_md=?, summary_html=?, factsheet_json=?, source_meta_json=?,
+                    synthesized_at=?, updated_at=?
+                WHERE cluster_id=?
+                """,
+                ("ready", ver, guid, title, subtitle, j["dossier_md"], body_html, j["factsheet"], json.dumps(src_meta, ensure_ascii=False), now, now, cid),
+            )
+            conn.commit()
+            pub_res = publish_and_mark_read(
+                conn, mf, dossier_feed_id, cid, guid, title, ordered_all, old_dossier_mf_id=j["old_dossier_mf_id"]
+            )
+            pub_res["title"] = title
+            pub_res["lang"] = lcode
+            pub_res["version"] = ver
+            published.append(pub_res)
+            mid = pub_res["miniflux_entry_id"]
+            print(f"[resynth publish] OK {cid} v{ver} ({lcode}) -> Miniflux #{mid}: {title}", flush=True)
+        conn.close()
+        return {"ok": True, "processed": len(published), "published": published}
+    finally:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+        lock_fp.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Option A RSS Dossier clustering + 2-stage LLM pipeline")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1051,6 +1331,9 @@ def main() -> int:
 
     p_undo = sub.add_parser("undo", help="Restore a cluster back to individual unread articles")
     p_undo.add_argument("cluster_id")
+
+    p_res = sub.add_parser("resynth", help="Re-synthesize existing clusters as v(N+1)")
+    p_res.add_argument("cluster_ids", nargs="+")
 
     args = ap.parse_args()
     if args.cmd == "scan":
@@ -1071,6 +1354,10 @@ def main() -> int:
         return 0 if res.get("ok") else 1
     if args.cmd == "undo":
         res = undo_cluster(args.cluster_id)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "resynth":
+        res = resynth_clusters(args.cluster_ids)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
     return 0

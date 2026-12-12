@@ -91,8 +91,10 @@ def build_newspaper_cover(
     return buf.getvalue()
 
 
-def select_balanced_entries(entries: list[dict[str, Any]], max_items: int = 24) -> list[dict[str, Any]]:
-    """Pick up to max_items balanced across categories (starred first, then round-robin)."""
+def select_balanced_entries(
+    entries: list[dict[str, Any]], max_items: int = 24, max_dossiers: int = 6
+) -> list[dict[str, Any]]:
+    """Pick up to max_items: starred first, then up to max_dossiers Prima Pagina dossiers, then round-robin unique articles."""
     by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in entries:
         cat = ((e.get("feed") or {}).get("category") or {}).get("title") or "Generale"
@@ -100,14 +102,29 @@ def select_balanced_entries(entries: list[dict[str, Any]], max_items: int = 24) 
 
     selected: list[dict[str, Any]] = []
     seen: set[int] = set()
-    # Starred first
+    # 1. Starred first
     for e in entries:
         if e.get("starred") and int(e["id"]) not in seen and len(selected) < max_items:
             selected.append(e)
             seen.add(int(e["id"]))
 
-    # Round-robin across categories for balanced newspaper sections
-    cats = sorted(by_cat.keys())
+    # 2. Opening Prima Pagina: up to max_dossiers unread multi-source Dossiers
+    dossier_cat = "00 - Dossier"
+    d_taken = sum(
+        1 for e in selected
+        if (((e.get("feed") or {}).get("category") or {}).get("title") or "") == dossier_cat
+    )
+    for e in by_cat.get(dossier_cat, []):
+        if d_taken >= max_dossiers or len(selected) >= max_items:
+            break
+        eid = int(e["id"])
+        if eid not in seen:
+            selected.append(e)
+            seen.add(eid)
+            d_taken += 1
+
+    # 3. Round-robin across non-dossier categories for balanced unique articles
+    cats = sorted(c for c in by_cat.keys() if c != dossier_cat)
     idx = 0
     while len(selected) < max_items:
         progressed = False

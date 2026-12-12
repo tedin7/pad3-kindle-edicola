@@ -1,0 +1,9 @@
+[Unit]
+Description=Run Pre-digest Dossier Clustering daily at 06:35 (before 07:00 Rassegna)
+
+[Timer]
+OnCalendar=*-*-* 06:35:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

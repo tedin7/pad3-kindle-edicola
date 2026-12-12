@@ -97,11 +97,165 @@ def _inline_md(text: str) -> str:
     return s
 
 
+
+
+_BAD_IMG_RE = re.compile(
+    r"(tracking|pixel|spacer|beacon|doubleclick|googlesyndication|adserver|gravatar|avatar|"
+    r"emoji|smiley|icon[-_.]|logo[-_.]|favicon|badge|button|share[-_]|subscribe|newsletter|widget-|/themes/|/sample/|pocast|podcast|"
+    r"1x1|blank\.(gif|png)|npr-rss-pixel|feedburner|scorecardresearch|quantserve)",
+    re.I,
+)
+_VISUAL_FEED_RE = re.compile(
+    r"(flowingdata|propublica|nautilus|ars technica|kottke|info data|infodata|valigia blu|il bo live|nature|quanta)",
+    re.I,
+)
+
+
+def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int = 5) -> list[dict[str, Any]]:
+    """
+    Deterministically extract up to max_media clean, relevant editorial images or inline SVG charts
+    from the raw Miniflux source entries. Prevents sidebar/related-story leakage (e.g. Guardian
+    roundup cards) by taking only the lead image from general news feeds and up to 2 from visual/data feeds.
+    """
+    candidates: list[dict[str, Any]] = []
+    seen_norm: set[str] = set()
+
+    def norm_url(u: str) -> str:
+        u2 = u.split("#", 1)[0].strip()
+        base = u2.split("?", 1)[0].rstrip("/").lower()
+        return base
+
+    for idx, src in enumerate(ordered_sources, 1):
+        raw_entry = src.get("entry") or {}
+        content_html = src.get("raw_html") or raw_entry.get("content") or ""
+        feed = (src.get("feed_title") or src.get("feed") or "RSS").strip()
+        is_visual_feed = bool(_VISUAL_FEED_RE.search(feed))
+        per_src_cap = 3 if is_visual_feed else 1
+        taken_here = 0
+
+        for m in re.finditer(r"<svg\b[^>]*>.*?</svg>", content_html, re.I | re.S):
+            if taken_here >= per_src_cap:
+                break
+            svg = m.group(0)
+            if len(svg) < 400:
+                continue
+            key = f"svg:{len(svg)}:{svg[:80]}"
+            if key in seen_norm:
+                continue
+            seen_norm.add(key)
+            candidates.append({
+                "kind": "svg",
+                "svg": svg,
+                "caption": f"Grafico da {feed}",
+                "feed": feed,
+                "source_idx": idx,
+                "priority": 100,
+            })
+            taken_here += 1
+
+        if taken_here < per_src_cap:
+            for m in re.finditer(r"<img\b[^>]*>", content_html, re.I):
+                if taken_here >= per_src_cap:
+                    break
+                tag = m.group(0)
+                sm = re.search(r"\bsrc=['\"](https?://[^'\"]+)['\"]", tag, re.I)
+                if not sm:
+                    continue
+                url = html.unescape(sm.group(1)).strip()
+                if _BAD_IMG_RE.search(url):
+                    continue
+                wm = re.search(r"\bwidth=['\"]?(\d+)", tag, re.I)
+                hm = re.search(r"\bheight=['\"]?(\d+)", tag, re.I)
+                if (wm and int(wm.group(1)) < 180) or (hm and int(hm.group(1)) < 120):
+                    continue
+                nu = norm_url(url)
+                if nu in seen_norm:
+                    continue
+                seen_norm.add(nu)
+                am = re.search(r"\balt=['\"]([^'\"]*)['\"]", tag, re.I)
+                alt = html.unescape(am.group(1)).strip() if am else ""
+                if re.search(r"(front page of the guardian|podcast|subscribe|newsletter)", alt, re.I):
+                    continue
+                prio = 60
+                if is_visual_feed:
+                    prio += 20
+                if alt and len(alt) >= 15:
+                    prio += 15
+                if "/240/" in url or "w=240" in url:
+                    prio -= 35
+                candidates.append({
+                    "kind": "img",
+                    "url": url,
+                    "alt": alt[:180],
+                    "caption": alt[:180],
+                    "feed": feed,
+                    "source_idx": idx,
+                    "priority": prio,
+                })
+                taken_here += 1
+
+        if taken_here == 0:
+            for enc in (raw_entry.get("enclosures") or []):
+                eurl = (enc.get("url") or "").strip()
+                emime = (enc.get("mime_type") or "").lower()
+                if not eurl or not ("image" in emime or re.search(r"\.(jpe?g|png|webp)(\?|$)", eurl, re.I)):
+                    continue
+                if _BAD_IMG_RE.search(eurl):
+                    continue
+                nu = norm_url(eurl)
+                if nu in seen_norm:
+                    continue
+                seen_norm.add(nu)
+                prio = 55 if is_visual_feed else 45
+                if "/240/" in eurl:
+                    prio -= 30
+                candidates.append({
+                    "kind": "img",
+                    "url": eurl,
+                    "alt": "",
+                    "caption": "",
+                    "feed": feed,
+                    "source_idx": idx,
+                    "priority": prio,
+                })
+                taken_here += 1
+                break
+
+    candidates.sort(key=lambda c: (c["priority"], -c["source_idx"]), reverse=True)
+    chosen: list[dict[str, Any]] = []
+    used_feeds: dict[str, int] = {}
+    for c in candidates:
+        if len(chosen) >= max_media:
+            break
+        ft = c["feed"]
+        if used_feeds.get(ft, 0) >= (3 if _VISUAL_FEED_RE.search(ft) else 1):
+            continue
+        chosen.append(c)
+        used_feeds[ft] = used_feeds.get(ft, 0) + 1
+    return chosen
+
+
+def _render_figure(item: dict[str, Any], is_en: bool = False) -> str:
+    feed = html.escape(item.get("feed") or "RSS")
+    sidx = int(item.get("source_idx") or 1)
+    cap_txt = (item.get("caption") or "").strip()
+    src_label = f"Source: {feed} [{sidx}]" if is_en else f"Fonte: {feed} [{sidx}]"
+    full_cap = f"{html.escape(cap_txt)} — <em>{src_label}</em>" if cap_txt else f"<em>{src_label}</em>"
+    if item.get("kind") == "svg":
+        svg_raw = item["svg"]
+        return f"<figure>{svg_raw}<figcaption>{full_cap}</figcaption></figure>"
+    url = html.escape(item["url"], quote=True)
+    alt = html.escape(cap_txt or feed, quote=True)
+    return f"<figure><img src=\"{url}\" alt=\"{alt}\"/><figcaption>{full_cap}</figcaption></figure>"
+
+
 def markdown_to_dossier_html(
     md_text: str,
     sources: list[dict[str, Any]],
     version: int = 1,
     pipeline_label: str = "Qwen3.5-4B + Gemma-4-E4B",
+    lang: str = "it",
+    media: list[dict[str, Any]] | None = None,
 ) -> tuple[str, str, str]:
     """
     Parse Option A Markdown into (title, subtitle, rich_html) and deterministically
@@ -114,7 +268,7 @@ def markdown_to_dossier_html(
 
     cut_idx = len(lines)
     for idx, line in enumerate(lines):
-        if re.match(r"^#{1,3}\s+fonti\s+raggruppate\b", line.strip(), re.I):
+        if re.match(r"^#{1,3}\s+(fonti\s+raggruppate|grouped\s+sources|sources)\b", line.strip(), re.I):
             cut_idx = idx
             break
     lines = lines[:cut_idx]
@@ -145,13 +299,21 @@ def markdown_to_dossier_html(
             feeds.append(ft)
     n_arts = len(sources)
     n_feeds = len(feeds) or 1
-    ver_tag = f" · Aggiornamento v{version}" if version > 1 else ""
-    badge_text = f"DOSSIER OPTION A · {n_arts} articoli da {n_feeds} testate{ver_tag}"
+    is_en = (lang or "it").lower().startswith("en")
+    if is_en:
+        ver_tag = f" · Updated v{version}" if version > 1 else ""
+        badge_text = f"DOSSIER · {n_arts} articles from {n_feeds} outlets{ver_tag}"
+    else:
+        ver_tag = f" · Aggiornamento v{version}" if version > 1 else ""
+        badge_text = f"DOSSIER · {n_arts} articoli da {n_feeds} testate{ver_tag}"
 
     out: list[str] = []
     out.append(f"<p><strong>{html.escape(badge_text)}</strong></p>")
     if subtitle:
         out.append(f"<blockquote><p><strong>{_inline_md(subtitle)}</strong></p></blockquote>")
+    media_list = list(media or [])
+    if media_list:
+        out.append(_render_figure(media_list[0], is_en=is_en))
 
     in_ul = False
     para_buf: list[str] = []
@@ -209,8 +371,15 @@ def markdown_to_dossier_html(
     flush_para()
     close_ul()
 
+    if len(media_list) > 1:
+        vis_hdr = "Charts &amp; Visuals from Sources" if is_en else "Immagini e grafici dalle fonti"
+        out.append(f"<h2>{vis_hdr}</h2>")
+        for m_item in media_list[1:]:
+            out.append(_render_figure(m_item, is_en=is_en))
+
     out.append("<hr/>")
-    out.append(f"<h2>Fonti raggruppate ({n_arts})</h2>")
+    src_hdr = f"Grouped Sources ({n_arts})" if is_en else f"Fonti raggruppate ({n_arts})"
+    out.append(f"<h2>{src_hdr}</h2>")
     out.append("<ol>")
     for s in sources:
         ft = html.escape((s.get("feed_title") or s.get("feed") or "RSS").strip())
@@ -223,10 +392,17 @@ def markdown_to_dossier_html(
         else:
             out.append(f"<li><strong>{ft}</strong> — {stitle}{dt_part}</li>")
     out.append("</ol>")
-    out.append(
-        f"<p><small>Sintesi automatica locale ({html.escape(pipeline_label)}) · "
-        f"Gli articoli originali sono stati marcati come letti in Miniflux.</small></p>"
-    )
+    if is_en:
+        foot_txt = (
+            f"Local synthesis ({html.escape(pipeline_label)}) · "
+            "Original source articles were marked read in Miniflux."
+        )
+    else:
+        foot_txt = (
+            f"Sintesi locale ({html.escape(pipeline_label)}) · "
+            "Gli articoli originali sono stati marcati come letti in Miniflux."
+        )
+    out.append(f"<p><small>{foot_txt}</small></p>")
 
     return title, subtitle, "\n".join(out)
 
@@ -278,10 +454,11 @@ def build_atom_feed(limit: int = 100, db_path: Path = DOSSIERS_DB) -> str:
         author_name = ", ".join(feeds[:4]) + (f" (+{len(feeds)-4})" if len(feeds) > 4 else "")
         if not author_name:
             author_name = "Dossier Raggruppati"
-        disp_title = f"[{n_srcs} fonti] {title}" if not title.startswith("[") else title
-        if ver > 1 and f"(v{ver})" not in disp_title:
-            disp_title = f"{disp_title} (v{ver})"
-        link = f"{PUBLIC_BASE_URL}/dossier/{cid}"
+        is_en_entry = "Grouped Sources (" in shtml
+        src_lbl = "sources" if is_en_entry else "fonti"
+        disp_title = f"[{n_srcs} {src_lbl}] {title}" if not title.startswith("[") else title
+        # Keep clean editorial headline without (vN) noise
+        link = f"{PUBLIC_BASE_URL}/dossier/{cid}?v={ver}"
         parts.extend([
             "  <entry>",
             f"    <id>{xml_escape(guid)}</id>",
@@ -416,8 +593,8 @@ def build_status_payload(db_path: Path = DOSSIERS_DB) -> dict[str, Any]:
         "ok": True,
         "updated_at": iso_now(),
         "host": "proxmox",
-        "cpu": "AMD Ryzen 5 PRO 5650U (6c/12t AVX2)",
-        "runtime": "llama.cpp b13171 · systemd oneshot (Nice=19, CPUQuota=400%, MemoryMax=6G)",
+        "cpu": "AMD Ryzen 5 PRO 5650U + Radeon Vega 7 iGPU (Vulkan RADV RENOIR, 8 GiB UMA)",
+        "runtime": "llama.cpp b13171 Vulkan iGPU · systemd oneshot (Nice=19, MemoryMax=6G)",
         "llama_bin_presente": llama_bin,
         "modelli_presenti": all_present,
         "modelli": models_info,
