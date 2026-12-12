@@ -322,6 +322,8 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
     manifest_out.write_text(json.dumps({
         "date": iso_date,
         "epub_name": f"Rassegna - {iso_date}.epub",
+        "articles": len(chapters),
+        "total_mins": total_mins,
         "entry_ids": [c["entry_id"] for c in chapters],
     }, indent=2), encoding="utf-8")
 

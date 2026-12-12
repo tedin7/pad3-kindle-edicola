@@ -28,6 +28,8 @@ from typing import Any
 
 sys.path.insert(0, "/srv/kindle")
 import kindle_rss_sync as krs
+import dossier_store as ds
+import threading
 import kindle_daily_digest as kdd
 
 TOKEN_FILE = Path("/srv/kindle/companion-token.txt")
@@ -99,7 +101,7 @@ def ask_llm(mode: str, text: str, question: str = "", title: str = "") -> tuple[
     return (
         False,
         "AI Assistant non ancora configurato.\n\n"
-        f"Apri sul telefono:\n{os.environ.get('PUBLIC_SAVE_URL', 'https://your-server.tailnet.ts.net:8445/save')}\n"
+        "Apri sul telefono:\nhttps://<your-host>:8445/save\n"
         "e incolla la tua GEMINI_API_KEY (o OPENAI_API_KEY) nel riquadro 'AI Assistant' (salvata cifrata/locale su Proxmox).",
     )
 
@@ -140,12 +142,15 @@ def save_url_to_kindle(url: str, category: str = "Salvati") -> dict[str, Any]:
     (SAVED_QUEUE_DIR / fname).write_bytes(epub)
 
     cfg = krs.load_config()
-    probe = krs.ssh_run(cfg, "echo OK", timeout=6)
     delivered = False
-    if probe.returncode == 0 and b"OK" in probe.stdout:
-        krs.upload_epub(cfg, rel_path, epub)
-        krs.ssh_run(cfg, "sync", timeout=8)
-        delivered = True
+    try:
+        probe = krs.ssh_run(cfg, "echo OK", timeout=6)
+        if probe.returncode == 0 and b"OK" in probe.stdout:
+            krs.upload_epub(cfg, rel_path, epub)
+            krs.ssh_run(cfg, "sync", timeout=8)
+            delivered = True
+    except krs.KindleDisconnected:
+        delivered = False  # stays in the saved queue, kindle-queue delivers it later
 
     return {
         "ok": True,
@@ -287,6 +292,27 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             self._send_json(200, {"ok": True})
             return
+        if self.path == "/clusters/status":
+            self._send_json(200, ds.build_status_payload())
+            return
+        if self.path == "/feeds/dossiers.atom":
+            xml_bytes = ds.build_atom_feed().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(xml_bytes)))
+            self.end_headers()
+            self.wfile.write(xml_bytes)
+            return
+        if self.path.startswith("/dossier/"):
+            cid = self.path.split("/dossier/", 1)[1].split("?", 1)[0].strip("/")
+            code, page_html = ds.render_dossier_page(cid)
+            page_bytes = page_html.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page_bytes)))
+            self.end_headers()
+            self.wfile.write(page_bytes)
+            return
         if self.path in ("/", "/save"):
             page = render_save_page().encode("utf-8")
             self.send_response(200)
@@ -314,6 +340,22 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/daily":
                 res = kdd.generate_daily_digest(max_items=int(body.get("max_items", 24)), upload=True)
                 self._send_json(200, res)
+            elif self.path == "/clusters/run":
+                import subprocess
+                limit = int(body.get("limit", 10))
+                cmd = ["/srv/kindle/venv/bin/python", "/srv/kindle/kindle_clusters.py", "run", "--limit", str(limit)]
+                if body.get("force"):
+                    cmd.append("--force")
+                subprocess.Popen(cmd)
+                self._send_json(202, {"ok": True, "started": True, "limit": limit})
+            elif self.path == "/clusters/undo":
+                cid = str(body.get("cluster_id") or "").strip()
+                if not cid:
+                    self._send_json(400, {"ok": False, "error": "cluster_id mancante"})
+                    return
+                import kindle_clusters as kc
+                res = kc.undo_cluster(cid)
+                self._send_json(200 if res.get("ok") else 400, res)
             elif self.path == "/star":
                 cfg = krs.load_config()
                 mf = krs.MinifluxClient(cfg["miniflux_url"], cfg["api_key"])
@@ -356,12 +398,36 @@ class Handler(BaseHTTPRequestHandler):
                 row = conn.execute("SELECT rel_path FROM synced_entries WHERE entry_id=?", (eid,)).fetchone()
                 conn.execute("UPDATE synced_entries SET state='read', updated_at=? WHERE entry_id=?", (int(time.time()), eid))
                 conn.commit()
-                if row and row[0]:
+                if row and row[0] and not body.get("skip_kindle_delete"):
                     try:
                         krs.delete_from_kindle(cfg, [row[0]])
                     except Exception:
                         pass
                 self._send_json(200, {"ok": True, "entry_id": eid, "status": "read"})
+            elif self.path == "/mark-read-batch":
+                cfg = krs.load_config()
+                mf = krs.MinifluxClient(cfg["miniflux_url"], cfg["api_key"])
+                raw_ids = body.get("entry_ids") or []
+                eids = sorted({int(x) for x in raw_ids if str(x).isdigit()})
+                if not eids:
+                    self._send_json(200, {"ok": True, "marked": 0})
+                    return
+                mf.mark_read(eids)
+                conn = krs.init_db(cfg["state_db"])
+                now_ts = int(time.time())
+                rels = []
+                for eid in eids:
+                    row = conn.execute("SELECT rel_path FROM synced_entries WHERE entry_id=?", (eid,)).fetchone()
+                    if row and row[0]:
+                        rels.append(row[0])
+                    conn.execute("UPDATE synced_entries SET state='read', updated_at=? WHERE entry_id=?", (now_ts, eid))
+                conn.commit()
+                if rels and not body.get("skip_kindle_delete"):
+                    try:
+                        krs.delete_from_kindle(cfg, rels)
+                    except Exception:
+                        pass
+                self._send_json(200, {"ok": True, "marked": len(eids)})
             elif self.path == "/save-url":
                 res = save_url_to_kindle(str(body.get("url") or ""), str(body.get("category") or "Salvati"))
                 self._send_json(200 if res.get("ok") else 400, res)
@@ -396,7 +462,47 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": str(exc)})
 
 
+class ReadOnlyFeedHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def do_GET(self) -> None:
+        if self.path == "/health":
+            data = json.dumps({"ok": True, "readonly": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path == "/feeds/dossiers.atom":
+            xml_bytes = ds.build_atom_feed().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(xml_bytes)))
+            self.end_headers()
+            self.wfile.write(xml_bytes)
+            return
+        if self.path.startswith("/dossier/"):
+            cid = self.path.split("/dossier/", 1)[1].split("?", 1)[0].strip("/")
+            code, page_html = ds.render_dossier_page(cid)
+            page_bytes = page_html.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(page_bytes)))
+            self.end_headers()
+            self.wfile.write(page_bytes)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
 def main() -> int:
+    ds.init_db().close()
+    feed_srv = ThreadingHTTPServer(("0.0.0.0", 18086), ReadOnlyFeedHandler)
+    t = threading.Thread(target=feed_srv.serve_forever, kwargs={"poll_interval": 10.0}, daemon=True)
+    t.start()
+    print("Read-only Dossier Atom feed listening on http://0.0.0.0:18086 (UFW scoped to Miniflux subnet)", flush=True)
     srv = ThreadingHTTPServer(("127.0.0.1", 18085), Handler)
     print("Kindle Companion API listening on http://127.0.0.1:18085", flush=True)
     srv.serve_forever(poll_interval=10.0)

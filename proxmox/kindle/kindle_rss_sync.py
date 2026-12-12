@@ -132,25 +132,38 @@ class MinifluxClient:
     def get_entry(self, entry_id: int) -> dict[str, Any]:
         return self._req("GET", f"/v1/entries/{entry_id}")
 
-    def get_unread_entries(self, limit: int) -> list[dict[str, Any]]:
+    def get_unread_entries(self, limit: int = 0) -> list[dict[str, Any]]:
         by_id: dict[int, dict[str, Any]] = {}
-        starred = self._req(
-            "GET",
-            f"/v1/entries?status=unread&starred=true&order=published_at&direction=desc&limit={limit}",
-        )
-        for e in (starred or {}).get("entries", []):
-            by_id[int(e["id"])] = e
-        if len(by_id) < limit:
-            newest = self._req(
-                "GET",
-                f"/v1/entries?status=unread&order=published_at&direction=desc&limit={limit}",
-            )
-            for e in (newest or {}).get("entries", []):
-                eid = int(e["id"])
-                if eid not in by_id:
-                    by_id[eid] = e
-                    if len(by_id) >= limit:
-                        break
+        page_size = 500
+        unlimited = (limit is None or limit <= 0)
+
+        def _fetch_paginated(extra_query: str) -> None:
+            offset = 0
+            while True:
+                if not unlimited and len(by_id) >= limit:
+                    break
+                req_limit = page_size if unlimited else min(page_size, limit - len(by_id))
+                if req_limit <= 0:
+                    break
+                res = self._req(
+                    "GET",
+                    f"/v1/entries?status=unread{extra_query}&order=published_at&direction=desc&limit={req_limit}&offset={offset}",
+                )
+                entries = (res or {}).get("entries") or []
+                if not entries:
+                    break
+                for e in entries:
+                    eid = int(e["id"])
+                    if eid not in by_id:
+                        by_id[eid] = e
+                        if not unlimited and len(by_id) >= limit:
+                            return
+                if len(entries) < req_limit:
+                    break
+                offset += len(entries)
+
+        _fetch_paginated("&starred=true")
+        _fetch_paginated("")
         return list(by_id.values())
 
     def fetch_full_content(self, entry_id: int) -> str | None:
@@ -163,7 +176,8 @@ class MinifluxClient:
     def mark_read(self, entry_ids: list[int]) -> None:
         if not entry_ids:
             return
-        self._req("PUT", "/v1/entries", {"entry_ids": entry_ids, "status": "read"})
+        for i in range(0, len(entry_ids), 500):
+            self._req("PUT", "/v1/entries", {"entry_ids": entry_ids[i:i+500], "status": "read"})
 
     def toggle_bookmark(self, entry_id: int) -> dict[str, Any]:
         self._req("PUT", f"/v1/entries/{entry_id}/bookmark")
@@ -222,6 +236,8 @@ def enrich_entry_content(mf: MinifluxClient, entry: dict[str, Any], fetch_full: 
     has_img = ("<img" in content.lower()) or ("<svg" in content.lower())
     feed_title = ((entry.get("feed") or {}).get("title") or "").lower()
     is_hn = "hacker news" in feed_title
+    if "dossier" in feed_title or "/dossier/" in url:
+        return content, extra_hero
 
     # 1. Try Miniflux built-in scraper first if short or missing media
     if plain_len < 1500 or not has_img or is_hn:
@@ -1243,13 +1259,40 @@ def init_db(db_path: str) -> sqlite3.Connection:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(synced_entries)")}
     if "fmt_ver" not in cols:
         conn.execute("ALTER TABLE synced_entries ADD COLUMN fmt_ver INTEGER NOT NULL DEFAULT 1")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS delivered_digests (
+            filename TEXT PRIMARY KEY,
+            delivered_at INTEGER NOT NULL
+        )
+        """
+    )
     conn.commit()
     return conn
 
 
+class KindleDisconnected(RuntimeError):
+    """The Kindle went away (sleep / WiFi off / tunnel drop) while we were talking to it."""
+
+
+def _drop_ssh_master(cfg: dict[str, Any]) -> None:
+    # A half-dead ControlMaster would make the next runs hang too: close it.
+    try:
+        subprocess.run(
+            ["ssh", "-F", cfg["ssh_config"], "-O", "exit", cfg["ssh_host"]],
+            capture_output=True, timeout=5,
+        )
+    except Exception:
+        pass
+
+
 def ssh_run(cfg: dict[str, Any], remote_cmd: str, stdin_bytes: bytes | None = None, timeout: int = 25) -> subprocess.CompletedProcess:
     cmd = ["ssh", "-F", cfg["ssh_config"], "-o", "ConnectTimeout=5", cfg["ssh_host"], remote_cmd]
-    return subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=timeout)
+    try:
+        return subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _drop_ssh_master(cfg)
+        raise KindleDisconnected(f"Kindle stopped responding (ssh timeout after {timeout}s)") from exc
 
 
 
@@ -1291,6 +1334,51 @@ done
     return out
 
 
+def sync_pending_digests(cfg: dict[str, Any], conn: sqlite3.Connection, dry_run: bool = False) -> list[str]:
+    """Deliver the latest locally generated Daily Digest EPUB when Kindle comes online.
+
+    Tracks delivered filenames in SQLite so a digest deleted manually by the user
+    on the Kindle is never re-uploaded.
+    """
+    if not DIGESTS_DIR.is_dir():
+        return []
+    local_epubs = sorted(DIGESTS_DIR.glob("Rassegna - *.epub"), key=lambda p: p.name, reverse=True)
+    if not local_epubs:
+        return []
+    latest = local_epubs[0]
+    existing_names = {dg["name"] for dg in scan_kindle_digests(cfg)}
+    now = int(time.time())
+    if existing_names and not dry_run:
+        for name in existing_names:
+            conn.execute(
+                "INSERT OR IGNORE INTO delivered_digests(filename, delivered_at) VALUES (?, ?)",
+                (name, now),
+            )
+        conn.commit()
+    delivered_rows = {r[0] for r in conn.execute("SELECT filename FROM delivered_digests")}
+    if latest.name in existing_names or latest.name in delivered_rows:
+        return []
+    rel_path = f"_Edizione Quotidiana/{latest.name}"
+    epub_bytes = latest.read_bytes()
+    ed_dir = cfg["kindle_rss_dir"] + "/_Edizione Quotidiana"
+    print(f"[Digest->Kindle] Delivering pending {latest.name} ({len(epub_bytes)//1024} KB)", flush=True)
+    if not dry_run:
+        upload_epub(cfg, rel_path, epub_bytes)
+        sdr_path = f"{ed_dir}/{latest.stem}.sdr"
+        ssh_run(cfg, f"rm -rf {sh_quote(sdr_path)}", timeout=10)
+        prune_cmd = (
+            f"ls -1t {sh_quote(ed_dir)}/Rassegna*.epub 2>/dev/null | tail -n +4 | "
+            'while IFS= read -r old; do rm -rf "$old" "${old%.epub}.sdr"; done'
+        )
+        ssh_run(cfg, prune_cmd, timeout=15)
+        conn.execute(
+            "INSERT OR IGNORE INTO delivered_digests(filename, delivered_at) VALUES (?, ?)",
+            (latest.name, now),
+        )
+        conn.commit()
+    return [latest.name]
+
+
 def scan_kindle_rss(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     base = cfg["kindle_rss_dir"]
     script = f"""
@@ -1310,7 +1398,7 @@ find "{base}" -type f -name '*.epub' 2>/dev/null | while IFS= read -r f; do
   printf '%s\t%s\t%s\t%s\n' "$rel" "${{pct:-0}}" "$st" "$ann"
 done
 """
-    res = ssh_run(cfg, script, timeout=25)
+    res = ssh_run(cfg, script, timeout=45)
     if res.returncode != 0:
         raise RuntimeError(f"Kindle scan failed: {res.stderr.decode(errors='replace').strip()}")
     found: dict[str, dict[str, Any]] = {}
@@ -1346,6 +1434,9 @@ def upload_epub(cfg: dict[str, Any], rel_path: str, epub_bytes: bytes) -> str:
         f"sha256sum {sh_quote(full)}"
     )
     res = ssh_run(cfg, cmd, stdin_bytes=epub_bytes, timeout=35)
+    if res.returncode == 255:
+        _drop_ssh_master(cfg)
+        raise KindleDisconnected(f"Kindle connection lost while uploading {rel_path}: {res.stderr.decode(errors='replace').strip()}")
     if res.returncode != 0:
         raise RuntimeError(f"Upload failed for {rel_path}: {res.stderr.decode(errors='replace')}")
     remote_sha = res.stdout.decode("utf-8", errors="replace").strip().split()[0]
@@ -1519,6 +1610,15 @@ def write_rss_catalog(
 
 
 def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_batch: int | None = None) -> dict[str, Any]:
+    try:
+        return _sync_once(dry_run=dry_run, upgrade_existing=upgrade_existing, max_upload_batch=max_upload_batch)
+    except KindleDisconnected as exc:
+        # Progress already committed per file; the next run picks up the rest.
+        print(f"[Kindle] Disconnected mid-sync, will resume next run: {exc}", flush=True)
+        return {"ok": False, "offline": True, "interrupted": True, "message": str(exc)}
+
+
+def _sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_batch: int | None = None) -> dict[str, Any]:
     cfg = load_config()
     mf = MinifluxClient(cfg["miniflux_url"], cfg["api_key"])
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -1645,7 +1745,7 @@ def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_
             needs_upgrade = bool(upgrade_existing and info and info["fmt_ver"] < EPUB_FORMAT_VERSION)
             if info and info["state"] == "on_kindle" and info["rel_path"] in kindle_files and not needs_upgrade:
                 continue
-            if info and info["state"] == "read":
+            if eid in to_mark_read:
                 continue
             pending_items.append((eid, entry))
 
@@ -1665,7 +1765,8 @@ def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_
         uploaded_rels: set[str] = set()
         total_imgs = 0
         if pending_items:
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            pool = ThreadPoolExecutor(max_workers=6)
+            try:
                 for eid, cat, rel_path, epub, n_imgs in pool.map(_build_one, pending_items):
                     total_imgs += n_imgs
                     print(f"[MF->Kindle] Upload v3 mf{eid} ({len(epub)//1024} KB, {n_imgs} imgs) -> {rel_path}", flush=True)
@@ -1689,6 +1790,10 @@ def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_
                         uploaded_rels.add(rel_path)
                         tracked[eid] = {"category": cat, "rel_path": rel_path, "sha256": sha, "state": "on_kindle", "fmt_ver": EPUB_FORMAT_VERSION}
                         uploaded += 1
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+
+        delivered_digests = sync_pending_digests(cfg, conn, dry_run=dry_run)
 
         catalog_count = 0
         if not dry_run:
@@ -1709,6 +1814,7 @@ def sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload_
             "embedded_imgs": total_imgs,
             "archived_highlights": archived_highlights,
             "total_unread_tracked": len(unread_by_id),
+            "delivered_digests": delivered_digests,
             "catalog_count": catalog_count,
         }
         print("SYNC v3 DONE:", json.dumps(summary), flush=True)

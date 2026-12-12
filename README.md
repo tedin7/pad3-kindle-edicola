@@ -29,6 +29,15 @@ Turns KOReader from a raw folder browser into a minimalist two-app e-ink OS:
 - **`kindle_daily_digest.py`**: generates a multi-chapter daily newspaper EPUB (`Rassegna - YYYY-MM-DD.epub`) at 07:00 via systemd timer.
 - **`kindle_api.py`**: lightweight Companion HTTP API (`:18085`) powering 1-tap KOReader Sync, Daily Digest generation, Bidirectional Star, Mark-Read, AI Assistant, and a mobile **Read-it-Later** web UI (`GET /save`).
 
+
+### 2b. Local 3-Model Option A Dossier Pipeline (`proxmox/kindle/kindle_clusters.py`)
+Deduplicates overlapping multilingual (IT+EN) RSS stories directly at the **Miniflux** layer so **both Capy Reader (Android) and Kindle (KOReader)** receive a single unified magazine dossier instead of 5–19 redundant wires:
+- **Stage 0 — Cross-Lingual Semantic Clustering (`embeddinggemma-300M`, Q8_0, 318 MB)**: embeds & caches unread Miniflux articles in SQLite (`dossiers.sqlite3`), merges multi-outlet IT↔EN coverage with entity & centroid guards, excludes boilerplate/comic series, and applies a 25-minute debounce window (plus automatic `v2` refresh when late articles arrive while `v1` is still unread).
+- **Stage 1 — Fact-Sheet Extraction (`Qwen3.5-4B`, Q4_K_M, 2.6 GB)**: extracts dense, strictly source-grounded facts, numbers, dates, and editorial angles, then unloads cleanly (`0 MB` RAM).
+- **Stage 2 — Editorial Synthesis & Fact-Check (`gemma-4-E4B-it`, IQ4_XS, 4.4 GB)**: writes the Italian Option A Magazine Dossier while verifying every claim against the raw sources, then unloads cleanly (`0 MB` RAM).
+- **Atomic Anti-Loss Publish & Undo**: serves `/feeds/dossiers.atom` (read-only `:18086` scoped to Miniflux subnet) + `GET /clusters/status`, triggers Miniflux feed refresh, verifies the new Dossier is `unread`, and **only then** marks the `N` clustered source articles as `read` (with full SQLite audit trail and `POST /clusters/undo` / `kindle_clusters.py undo <id>` restore).
+- **Safe 24/7 CPU Scheduling (`proxmox/systemd/kindle-clusters.*`)**: `Type=oneshot` with `Nice=19`, `IOSchedulingClass=idle`, `CPUQuota=400%`, `MemoryMax=6G` — zero resident RAM between runs.
+
 ### 3. Tablet Battery Autoresearch (`tablet-battery-autoresearch/`)
 Reproducible two-loop autonomous optimization harness (immutable true/yardstick evaluators, invariants check, ledger, rollback script) that reduced Termux/PRoot background power index by **-37.9%** (non-GUI daemons **-98.8%**, syscalls/s **-87.0%**) and Wi-Fi Kindle discovery scans by **-97.5%**.
 

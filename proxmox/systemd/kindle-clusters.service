@@ -1,0 +1,11 @@
+[Unit]
+Description=Kindle + Miniflux Option A Dossier Clustering & 2-Stage LLM Synthesis
+After=network-online.target docker.service kindle-companion-api.service
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=400%
+MemoryMax=6G
+ExecStart=/srv/kindle/venv/bin/python /srv/kindle/kindle_clusters.py run --mode auto --limit 8
