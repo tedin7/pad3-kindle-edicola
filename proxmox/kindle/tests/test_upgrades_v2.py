@@ -314,6 +314,67 @@ class TestUpgradesV2(unittest.TestCase):
             self.assertIn("/clusters/consolidate", page)
             self.assertIn("cls-ui-1", page)
 
+    def test_sync_koreader_statistics_copies_valid_sqlite_and_skips_unchanged_or_corrupt(self):
+        import sqlite3
+        import kindle_rss_sync as krs
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            src_db = tdp / "remote_statistics.sqlite3"
+            c = sqlite3.connect(str(src_db))
+            c.execute("CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, total_read_time INTEGER)")
+            c.execute("INSERT INTO book VALUES (1, 'Test Art', 95)")
+            c.commit()
+            c.close()
+            raw_valid = src_db.read_bytes()
+
+            state_db = tdp / "rss_sync.sqlite3"
+            cfg = {"state_db": str(state_db), "ssh_config": "/dev/null", "ssh_host": "kindle"}
+            calls = []
+
+            class FakeProc:
+                def __init__(self, rc, stdout):
+                    self.returncode = rc
+                    self.stdout = stdout
+                    self.stderr = b""
+
+            orig_ssh = krs.ssh_run
+            try:
+                # 1. Corrupt bytes -> must NOT overwrite / create destination
+                def fake_ssh_corrupt(_cfg, cmd, **_kw):
+                    calls.append(cmd)
+                    if "stat " in cmd:
+                        return FakeProc(0, f"1797150000 {len(raw_valid)}\n".encode())
+                    return FakeProc(0, b"NOT_A_VALID_SQLITE_FILE")
+
+                krs.ssh_run = fake_ssh_corrupt
+                res_bad = krs.sync_koreader_statistics(cfg)
+                self.assertFalse(res_bad["updated"])
+                self.assertFalse((tdp / "koreader_statistics.sqlite3").exists())
+
+                # 2. Valid SQLite -> downloads, validates integrity, writes atomically
+                def fake_ssh_ok(_cfg, cmd, **_kw):
+                    calls.append(cmd)
+                    if "stat " in cmd:
+                        return FakeProc(0, f"1797150000 {len(raw_valid)}\n".encode())
+                    return FakeProc(0, raw_valid)
+
+                krs.ssh_run = fake_ssh_ok
+                res_ok = krs.sync_koreader_statistics(cfg)
+                dest = tdp / "koreader_statistics.sqlite3"
+                self.assertTrue(res_ok["updated"])
+                self.assertTrue(dest.is_file())
+                self.assertEqual(dest.stat().st_size, len(raw_valid))
+
+                # 3. Same remote mtime+size -> skips download (0 cat calls)
+                calls.clear()
+                res_skip = krs.sync_koreader_statistics(cfg)
+                self.assertFalse(res_skip["updated"])
+                self.assertEqual(res_skip["reason"], "unchanged")
+                self.assertFalse(any("cat " in c for c in calls))
+            finally:
+                krs.ssh_run = orig_ssh
+
 
 if __name__ == "__main__":
     unittest.main()

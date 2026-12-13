@@ -1334,6 +1334,61 @@ done
     return out
 
 
+KOREADER_STATS_REMOTE = "/mnt/us/koreader/settings/statistics.sqlite3"
+
+
+def sync_koreader_statistics(cfg: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+    """Pull KOReader's statistics.sqlite3 from Kindle only when mtime/size changed, validating SQLite integrity."""
+    dest = Path(cfg["state_db"]).parent / "koreader_statistics.sqlite3"
+    probe = ssh_run(
+        cfg,
+        f"stat -c '%Y %s' {sh_quote(KOREADER_STATS_REMOTE)} 2>/dev/null || true",
+        timeout=10,
+    )
+    if probe.returncode != 0:
+        return {"updated": False, "reason": "ssh_error"}
+    meta = probe.stdout.decode("utf-8", errors="replace").strip().split()
+    if len(meta) != 2 or not meta[0].isdigit() or not meta[1].isdigit():
+        return {"updated": False, "reason": "missing_remote"}
+    remote_mtime, remote_size = int(meta[0]), int(meta[1])
+    if remote_size < 100:
+        return {"updated": False, "reason": "empty_remote"}
+
+    if dest.is_file():
+        st = dest.stat()
+        if int(st.st_mtime) == remote_mtime and st.st_size == remote_size:
+            return {"updated": False, "reason": "unchanged", "bytes": remote_size}
+
+    if dry_run:
+        return {"updated": True, "reason": "dry_run", "bytes": remote_size}
+
+    fetch = ssh_run(cfg, f"cat {sh_quote(KOREADER_STATS_REMOTE)}", timeout=20)
+    if fetch.returncode != 0 or not fetch.stdout:
+        return {"updated": False, "reason": "fetch_failed"}
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".sqlite3.tmp")
+    try:
+        tmp.write_bytes(fetch.stdout)
+        vconn = sqlite3.connect(str(tmp))
+        try:
+            chk = vconn.execute("PRAGMA integrity_check").fetchone()
+            has_book = vconn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='book'"
+            ).fetchone()
+        finally:
+            vconn.close()
+        if not chk or chk[0] != "ok" or not has_book:
+            tmp.unlink(missing_ok=True)
+            return {"updated": False, "reason": "corrupt_sqlite"}
+        os.replace(tmp, dest)
+        os.utime(dest, (remote_mtime, remote_mtime))
+        return {"updated": True, "reason": "synced", "bytes": len(fetch.stdout)}
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        return {"updated": False, "reason": "validation_error"}
+
+
 def sync_pending_digests(cfg: dict[str, Any], conn: sqlite3.Connection, dry_run: bool = False) -> list[str]:
     """Deliver the latest locally generated Daily Digest EPUB when Kindle comes online.
 
@@ -1794,6 +1849,11 @@ def _sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload
                 pool.shutdown(wait=True, cancel_futures=True)
 
         delivered_digests = sync_pending_digests(cfg, conn, dry_run=dry_run)
+        stats_sync = {"updated": False, "reason": "skipped"}
+        try:
+            stats_sync = sync_koreader_statistics(cfg, dry_run=dry_run)
+        except Exception as exc:
+            stats_sync = {"updated": False, "reason": f"error: {exc}"}
 
         catalog_count = 0
         if not dry_run:
@@ -1815,6 +1875,7 @@ def _sync_once(dry_run: bool = False, upgrade_existing: bool = False, max_upload
             "archived_highlights": archived_highlights,
             "total_unread_tracked": len(unread_by_id),
             "delivered_digests": delivered_digests,
+            "stats_sync": stats_sync,
             "catalog_count": catalog_count,
         }
         print("SYNC v3 DONE:", json.dumps(summary), flush=True)
