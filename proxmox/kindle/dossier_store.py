@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.sax.saxutils import escape as xml_escape
 
 DOSSIERS_DB = Path("/srv/kindle/state/dossiers.sqlite3")
@@ -18,6 +19,52 @@ FEED_SUBTITLE = "Rassegne tematiche Option A — sintesi multi-fonte (Capy Reade
 FEED_ID = "urn:proxmox-kindle:dossiers:v1"
 PUBLIC_BASE_URL = os.environ.get("KINDLE_PUBLIC_BASE_URL", "http://127.0.0.1:18085").rstrip("/")
 FEED_SELF_URL = os.environ.get("DOSSIER_FEED_SELF_URL", "http://192.168.112.1:18086/feeds/dossiers.atom")
+
+_TRACKING_PARAM_EXACT = {
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
+    "ref", "ref_src", "ref_url", "guccounter", "guce_referrer",
+    "guce_referrer_sig", "ocid", "cmp", "ito", "taid", "via",
+    "unlocked_article_code", "icid", "ncid", "cmpid",
+}
+_TRACKING_PARAM_PREFIXES = ("utm_", "at_", "ns_", "fb_", "ga_", "pk_")
+_HOST_ALIASES = {
+    "bbc.co.uk": "bbc.com",
+    "m.bbc.co.uk": "bbc.com",
+    "m.bbc.com": "bbc.com",
+    "amp.theguardian.com": "theguardian.com",
+}
+
+
+def canonical_url(url: str) -> str:
+    """Normalize an article URL for exact-article deduplication across feeds and RSS revisions."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except Exception:
+        return raw.lower()
+    scheme = (parts.scheme or "https").lower()
+    if scheme == "http":
+        scheme = "https"
+    host = (parts.netloc or "").lower().strip()
+    if host.endswith(":80"):
+        host = host[:-3]
+    elif host.endswith(":443"):
+        host = host[:-4]
+    if host.startswith("www."):
+        host = host[4:]
+    host = _HOST_ALIASES.get(host, host)
+    path = re.sub(r"/+", "/", parts.path or "").rstrip("/")
+    kept_q = []
+    for k, v in parse_qsl(parts.query, keep_blank_values=False):
+        kl = k.lower()
+        if kl in _TRACKING_PARAM_EXACT or kl.startswith(_TRACKING_PARAM_PREFIXES):
+            continue
+        kept_q.append((k, v))
+    kept_q.sort()
+    query = urlencode(kept_q, doseq=True)
+    return urlunsplit((scheme, host, path, query, ""))
 
 
 def iso_now() -> str:
@@ -302,10 +349,12 @@ def markdown_to_dossier_html(
     is_en = (lang or "it").lower().startswith("en")
     if is_en:
         ver_tag = f" · Updated v{version}" if version > 1 else ""
-        badge_text = f"DOSSIER · {n_arts} articles from {n_feeds} outlets{ver_tag}"
+        outlet_word = "outlet" if n_feeds == 1 else "outlets"
+        badge_text = f"DOSSIER · {n_arts} articles from {n_feeds} {outlet_word}{ver_tag}"
     else:
         ver_tag = f" · Aggiornamento v{version}" if version > 1 else ""
-        badge_text = f"DOSSIER · {n_arts} articoli da {n_feeds} testate{ver_tag}"
+        outlet_word = "testata" if n_feeds == 1 else "testate"
+        badge_text = f"DOSSIER · {n_arts} articoli da {n_feeds} {outlet_word}{ver_tag}"
 
     out: list[str] = []
     out.append(f"<p><strong>{html.escape(badge_text)}</strong></p>")
@@ -415,14 +464,14 @@ def build_atom_feed(limit: int = 100, db_path: Path = DOSSIERS_DB) -> str:
                source_meta_json, published_at, updated_at
         FROM clusters
         WHERE status IN ("published", "ready") AND summary_html != ""
-        ORDER BY COALESCE(published_at, updated_at) DESC
+        ORDER BY MAX(COALESCE(updated_at, ""), COALESCE(published_at, "")) DESC
         LIMIT ?
         """,
         (limit,),
     ).fetchall()
     conn.close()
 
-    feed_updated = rows[0]["updated_at"] if rows else iso_now()
+    feed_updated = max((rows[0]["updated_at"] or ""), (rows[0]["published_at"] or "")) if rows else iso_now()
     parts = [
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
         "<feed xmlns=\"http://www.w3.org/2005/Atom\">",
@@ -436,8 +485,8 @@ def build_atom_feed(limit: int = 100, db_path: Path = DOSSIERS_DB) -> str:
     for r in rows:
         cid = r["cluster_id"]
         guid = r["dossier_guid"]
-        pub = r["published_at"] or r["updated_at"]
-        upd = r["updated_at"] or pub
+        upd = r["updated_at"] or r["published_at"] or iso_now()
+        pub = max(r["published_at"] or "", upd)
         title = r["title"]
         ver = int(r["version"] or 1)
         shtml = r["summary_html"]

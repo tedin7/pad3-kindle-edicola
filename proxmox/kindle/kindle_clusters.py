@@ -24,7 +24,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,13 +50,34 @@ STOP_ENTITIES = {
     "the", "and", "for", "with", "from", "that", "this", "after", "over", "into", "about",
     "what", "when", "where", "why", "how", "who", "says", "said", "new", "news", "live",
     "breaking", "video", "watch", "update", "report", "world", "today", "year", "years",
+    "happened", "weeks", "week", "month", "months", "people", "could", "would", "should",
+    "their", "there", "which", "being", "first", "second", "third", "between", "other",
+    "still", "using", "while", "before", "under", "against", "during", "without", "because",
+    "through", "around", "every", "again", "going", "makes", "shows", "takes", "gives",
+    "becomes", "found", "known", "might", "never", "since", "until", "those", "these",
+    "three", "four", "five",
     "per", "con", "che", "come", "dopo", "cosa", "perché", "perche", "sono", "della",
     "delle", "degli", "nella", "nelle", "stato", "stati", "tutto", "tutti", "anche",
+    "prima", "senza", "contro", "verso", "quando", "quello", "questa", "questo", "molto",
+    "sempre", "ancora", "nuovo", "nuova", "nuovi", "nuove", "giorno", "giorni",
+    "settimana", "settimane", "storia", "storie", "altre", "altro", "altri",
     "bbc", "guardian", "post", "npr", "reuters", "associated", "press", "linkiesta",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     "january", "february", "march", "april", "june", "july", "august", "september",
     "october", "november", "december", "dicembre", "novembre", "gennaio",
 }
+
+NOISE_TITLE_RE = re.compile(
+    r"\b(peanuts|vignetta|striscia|xkcd|oroscopo|horoscope|cruciverba|wordle|"
+    r"le prime pagine di oggi|evening post|le canzoni|un regalo (?:di natale )?al giorno|"
+    r"morning news brief|celebripost|is hiring)\b"
+    r"|^\s*ep\.?\s*\d+\b"
+    r"|^\s*the download\s*:"
+    r"|\.\s+and,\s+"
+    r"|\b(?:lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica)\s+\d{1,2}\s+"
+    r"(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\b",
+    re.I,
+)
 
 STAGE1_SYSTEM_IT = """Sei un analista giornalistico specializzato in estrazione fattuale multi-fonte.
 Ricevi più articoli RSS (in italiano e/o inglese) che coprono la stessa notizia.
@@ -480,45 +501,165 @@ def compute_and_cache_embeddings(conn, entries: list[dict[str, Any]]) -> dict[in
     return vecs
 
 
+AGGREGATOR_FEEDS = {"hacker news", "lobsters", "reddit"}
+
+
+def _entry_dedup_rank(obj: dict[str, Any]) -> tuple[int, int, int, float, int]:
+    """Rank competing copies of the same canonical URL: starred > direct publisher > real body > newest > highest ID."""
+    raw_entry = obj.get("entry") if isinstance(obj.get("entry"), dict) else obj
+    is_starred = 1 if bool(raw_entry.get("starred")) else 0
+    feed_val = obj.get("feed")
+    if isinstance(feed_val, dict):
+        feed_title = str(feed_val.get("title") or "")
+    elif isinstance(feed_val, str) and feed_val:
+        feed_title = feed_val
+    else:
+        raw_feed = raw_entry.get("feed")
+        feed_title = str(
+            obj.get("feed_title")
+            or (raw_feed.get("title") if isinstance(raw_feed, dict) else "")
+            or ""
+        )
+    feed_title = feed_title.strip().lower()
+    is_direct = 0 if feed_title in AGGREGATOR_FEEDS else 1
+    if "chars" in obj:
+        chars = int(obj.get("chars") or 0)
+    else:
+        plain = strip_html(raw_entry.get("content") or "")
+        chars = 0 if plain.lower() in ("comments", "commenti") else len(plain)
+    has_body = 1 if chars >= 80 else 0
+    ts = float(obj["ts"]) if "ts" in obj else parse_iso_ts(obj.get("published_at") or raw_entry.get("published_at") or "")
+    eid = int(obj.get("id") or obj.get("entry_id") or raw_entry.get("id") or 0)
+    return (is_starred, is_direct, has_body, ts, eid)
+
+
+def dedup_unread_entries(entries: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int]]:
+    """
+    Collapse exact same-canonical-URL unread entries (e.g. BBC RSS #0/#1 GUID revisions
+    or Hacker News links to subscribed publishers) to one best canonical copy.
+    Returns (kept_entries, non_starred_duplicate_ids_to_mark_read).
+    """
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        cu = ds.canonical_url(e.get("url") or "")
+        if cu:
+            grouped[cu].append(e)
+
+    winner_id_by_cu: dict[str, int] = {}
+    dup_ids_to_mark_read: list[int] = []
+    for cu, group in grouped.items():
+        if len(group) == 1:
+            winner_id_by_cu[cu] = int(group[0]["id"])
+            continue
+        winner = max(group, key=_entry_dedup_rank)
+        wid = int(winner["id"])
+        winner_id_by_cu[cu] = wid
+        for e in group:
+            eid = int(e["id"])
+            if eid != wid and not e.get("starred"):
+                dup_ids_to_mark_read.append(eid)
+
+    kept: list[dict[str, Any]] = []
+    seen_cu: set[str] = set()
+    for e in entries:
+        cu = ds.canonical_url(e.get("url") or "")
+        if not cu:
+            kept.append(e)
+            continue
+        if cu not in seen_cu and int(e["id"]) == winner_id_by_cu[cu]:
+            kept.append(e)
+            seen_cu.add(cu)
+
+    return kept, sorted(set(dup_ids_to_mark_read))
+
+
+def dedup_items_by_url(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only the single highest-ranked cluster item per non-empty canonical URL."""
+    best_by_cu: dict[str, dict[str, Any]] = {}
+    for it in items:
+        cu = ds.canonical_url(it.get("url") or "")
+        if not cu:
+            continue
+        prev = best_by_cu.get(cu)
+        if prev is None or _entry_dedup_rank(it) > _entry_dedup_rank(prev):
+            best_by_cu[cu] = it
+
+    out: list[dict[str, Any]] = []
+    seen_cu: set[str] = set()
+    for it in items:
+        cu = ds.canonical_url(it.get("url") or "")
+        if not cu:
+            out.append(it)
+            continue
+        if cu not in seen_cu and it is best_by_cu[cu]:
+            out.append(it)
+            seen_cu.add(cu)
+    return out
+
+
+def select_canonical_restore_ids(src_rows: list[Any]) -> list[int]:
+    """Select at most one best entry_id per canonical URL when restoring an undone cluster."""
+    by_cu: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    no_url_ids: list[int] = []
+    for r in src_rows:
+        row = dict(r)
+        cu = ds.canonical_url(row.get("url") or "")
+        if not cu:
+            no_url_ids.append(int(row["entry_id"]))
+        else:
+            by_cu[cu].append(row)
+    restored = list(no_url_ids)
+    for group in by_cu.values():
+        best = max(group, key=_entry_dedup_rank)
+        restored.append(int(best["entry_id"]))
+    return sorted(set(restored))
+
+
 def detect_clusters(
     entries: list[dict[str, Any]],
     vecs: dict[int, array.array],
     max_days: float = 21.0,
 ) -> list[dict[str, Any]]:
-    """Precision cross-lingual IT<->EN clustering with anti-chaining centroid guard."""
+    """Precision cross-lingual IT<->EN clustering with rare-entity & anti-chaining guards."""
+    deduped_entries, _ = dedup_unread_entries(entries)
     items = []
-    comic_re = re.compile(
-        r"\b(peanuts|vignetta|striscia|xkcd|oroscopo|horoscope|cruciverba|wordle|"
-        r"le prime pagine di oggi|evening post|le canzoni|un regalo al giorno)\b",
-        re.I,
-    )
-    for e in entries:
+    for e in deduped_entries:
         eid = int(e["id"])
         if eid not in vecs:
             continue
         title = html.unescape(e.get("title") or "").strip()
-        if comic_re.search(title):
+        if NOISE_TITLE_RE.search(title):
             continue
         plain = strip_html(e.get("content") or "")
         if plain.lower() in ("comments", "commenti"):
             plain = ""
         ts = parse_iso_ts(e.get("published_at") or "")
+        url = (e.get("url") or "").strip()
+        feed = html.unescape(((e.get("feed") or {}).get("title") or "RSS")).strip()
+        item_lang = "it" if is_italian_article({"feed": feed, "url": url, "title": title, "plain": plain}) else "en"
         items.append({
             "entry": e,
             "id": eid,
-            "feed": html.unescape(((e.get("feed") or {}).get("title") or "RSS")).strip(),
+            "feed": feed,
             "title": title,
             "plain": plain,
             "chars": len(plain),
-            "url": (e.get("url") or "").strip(),
+            "url": url,
+            "canonical_url": ds.canonical_url(url),
             "published_at": e.get("published_at") or "",
             "ts": ts,
             "vec": vecs[eid],
             "ents": extract_entities(title, plain),
             "ttoks": title_tokens(title),
+            "lang": item_lang,
         })
 
     items.sort(key=lambda x: x["ts"], reverse=True)
+    ent_df: Counter[str] = Counter()
+    for it in items:
+        for ent in it["ents"]:
+            ent_df[ent] += 1
+
     max_gap_sec = max_days * 86400.0
     n = len(items)
     edges: list[tuple[float, int, int]] = []
@@ -529,22 +670,42 @@ def detect_clusters(
         tsi = ai["ts"]
         for j in range(i + 1, n):
             aj = items[j]
+            if ai["canonical_url"] and ai["canonical_url"] == aj["canonical_url"]:
+                continue
             if tsi and aj["ts"] and (tsi - aj["ts"]) > max_gap_sec:
                 break
             sim = dot_vec(vi, aj["vec"])
-            if sim < 0.63:
+            if sim < 0.59:
                 continue
+            gap_days = abs(tsi - aj["ts"]) / 86400.0 if (tsi and aj["ts"]) else 0.0
             shared_ents = ai["ents"] & aj["ents"]
+            rare_sh = {ent for ent in shared_ents if ent_df[ent] <= 8 and len(ent) >= 4}
             t_union = ai["ttoks"] | aj["ttoks"]
             t_jacc = (len(ai["ttoks"] & aj["ttoks"]) / len(t_union)) if t_union else 0.0
             same_hn = (ai["feed"].lower() == "hacker news" and aj["feed"].lower() == "hacker news")
+            is_xl = (ai["lang"] != aj["lang"])
+            diff_feed = (ai["feed"] != aj["feed"])
             if same_hn:
-                is_match = (sim >= 0.78) or (sim >= 0.71 and len(shared_ents) >= 1)
+                is_match = (
+                    (sim >= 0.78)
+                    or (sim >= 0.71 and len(shared_ents) >= 1)
+                    or (sim >= 0.69 and len(rare_sh) >= 1 and gap_days <= 3.0)
+                    or (sim >= 0.66 and len(rare_sh) >= 2 and gap_days <= 3.0)
+                )
+            elif is_xl:
+                is_match = (
+                    (sim >= 0.74)
+                    or (sim >= 0.65 and gap_days <= 7.0)
+                    or (sim >= 0.64 and gap_days <= 2.0)
+                    or (sim >= 0.595 and len(rare_sh) >= 1 and gap_days <= 7.0)
+                )
             else:
                 is_match = (
                     (sim >= 0.74)
                     or (sim >= 0.65 and len(shared_ents) >= 1)
                     or (t_jacc >= 0.65 and sim >= 0.63)
+                    or (sim >= 0.595 and len(rare_sh) >= 2 and diff_feed and gap_days <= 7.0)
+                    or (sim >= 0.62 and len(rare_sh) >= 2 and not diff_feed and gap_days <= 5.0)
                 )
             if is_match:
                 edges.append((sim, i, j))
@@ -563,12 +724,18 @@ def detect_clusters(
             cluster_of[i] = cid
             cluster_of[j] = cid
         elif ci != -1 and cj == -1:
-            if len(clusters_idx[ci]) < 15 and dot_vec(items[j]["vec"], centroids[ci]) >= 0.64:
+            c_ents = set().union(*(items[k]["ents"] for k in clusters_idx[ci]))
+            rsh = {ent for ent in (items[j]["ents"] & c_ents) if ent_df[ent] <= 8 and len(ent) >= 4}
+            thr = 0.59 if rsh else 0.64
+            if len(clusters_idx[ci]) < 15 and dot_vec(items[j]["vec"], centroids[ci]) >= thr:
                 clusters_idx[ci].append(j)
                 centroids[ci] = mean_vec([items[k]["vec"] for k in clusters_idx[ci]])
                 cluster_of[j] = ci
         elif ci == -1 and cj != -1:
-            if len(clusters_idx[cj]) < 15 and dot_vec(items[i]["vec"], centroids[cj]) >= 0.64:
+            c_ents = set().union(*(items[k]["ents"] for k in clusters_idx[cj]))
+            rsh = {ent for ent in (items[i]["ents"] & c_ents) if ent_df[ent] <= 8 and len(ent) >= 4}
+            thr = 0.59 if rsh else 0.64
+            if len(clusters_idx[cj]) < 15 and dot_vec(items[i]["vec"], centroids[cj]) >= thr:
                 clusters_idx[cj].append(i)
                 centroids[cj] = mean_vec([items[k]["vec"] for k in clusters_idx[cj]])
                 cluster_of[i] = cj
@@ -582,7 +749,7 @@ def detect_clusters(
                 can_merge = (csim >= 0.74) or (csim >= 0.65 and len(shared_c) >= 2)
                 if can_merge:
                     mc = mean_vec([items[k]["vec"] for k in merged])
-                    floor = 0.61 if len(shared_c) >= 2 else 0.65
+                    floor = 0.60 if len(shared_c) >= 2 else 0.65
                     if all(dot_vec(items[k]["vec"], mc) >= floor for k in merged):
                         clusters_idx[ci] = merged
                         centroids[ci] = mc
@@ -594,11 +761,13 @@ def detect_clusters(
     for members, cent in zip(clusters_idx, centroids):
         if len(members) < 2:
             continue
-        tot_ch = sum(items[k]["chars"] for k in members)
-        fset = {items[k]["feed"] for k in members}
-        if tot_ch < 150 and len(fset) == 1:
+        m_items = dedup_items_by_url([items[k] for k in members])
+        if len(m_items) < 2:
             continue
-        m_items = [items[k] for k in members]
+        tot_ch = sum(x["chars"] for x in m_items)
+        fset = {x["feed"] for x in m_items}
+        if tot_ch < 150 and len(fset) == 1 and not all(x["url"] for x in m_items):
+            continue
         m_items.sort(key=lambda x: (x["ts"], x["chars"]), reverse=True)
         feeds = sorted({x["feed"] for x in m_items})
         newest_ts = max(x["ts"] for x in m_items)
@@ -610,7 +779,7 @@ def detect_clusters(
             "centroid": cent,
             "newest_ts": newest_ts,
             "score": score,
-            "total_chars": sum(x["chars"] for x in m_items),
+            "total_chars": tot_ch,
         })
 
     out.sort(key=lambda c: (c["score"], c["newest_ts"]), reverse=True)
@@ -618,6 +787,7 @@ def detect_clusters(
 
 
 def select_prompt_sources(items: list[dict[str, Any]], max_sources: int = 8) -> list[dict[str, Any]]:
+    items = dedup_items_by_url(items)
     if len(items) <= max_sources:
         return items
     chosen: list[dict[str, Any]] = []
@@ -699,7 +869,7 @@ def publish_and_mark_read(
     found_entry = None
     for _ in range(18):
         time.sleep(0.8)
-        res = mf._req("GET", f"/v1/feeds/{dossier_feed_id}/entries?limit=40&order=published_at&direction=desc")
+        res = mf._req("GET", f"/v1/feeds/{dossier_feed_id}/entries?limit=60&order=id&direction=desc")
         for e in (res or {}).get("entries") or []:
             e_url = (e.get("url") or "").strip()
             e_title = (e.get("title") or "").strip()
@@ -748,8 +918,11 @@ def undo_cluster(cluster_id: str) -> dict[str, Any]:
     if not row:
         conn.close()
         return {"ok": False, "error": f"cluster {cluster_id} non trovato"}
-    src_rows = conn.execute("SELECT entry_id FROM cluster_sources WHERE cluster_id=?", (cluster_id,)).fetchall()
-    src_ids = [int(r["entry_id"]) for r in src_rows]
+    src_rows = conn.execute(
+        "SELECT entry_id, feed_title, url, published_at FROM cluster_sources WHERE cluster_id=?",
+        (cluster_id,),
+    ).fetchall()
+    src_ids = select_canonical_restore_ids(src_rows)
     _, mf = mf_client()
     if src_ids:
         mf._req("PUT", "/v1/entries", {"entry_ids": src_ids, "status": "unread"})
@@ -761,7 +934,36 @@ def undo_cluster(cluster_id: str) -> dict[str, Any]:
     conn.execute("UPDATE cluster_sources SET restored_at=? WHERE cluster_id=?", (now, cluster_id))
     conn.commit()
     conn.close()
-    return {"ok": True, "cluster_id": cluster_id, "restored_unread": len(src_ids), "marked_dossier_read": mf_eid}
+    return {
+        "ok": True,
+        "cluster_id": cluster_id,
+        "restored_unread": len(src_ids),
+        "restored_entry_ids": src_ids,
+        "skipped_duplicate_sources": max(0, len(src_rows) - len(src_ids)),
+        "marked_dossier_read": mf_eid,
+    }
+
+
+def today_digest_entry_ids() -> set[int]:
+    try:
+        today_iso = datetime.now().strftime("%Y-%m-%d")
+        dm = Path(f"/srv/kindle/digests/Rassegna - {today_iso}.json")
+        if dm.is_file():
+            dids = json.loads(dm.read_text(encoding="utf-8")).get("entry_ids") or []
+            return {int(x) for x in dids}
+    except Exception:
+        pass
+    return set()
+
+
+def _cluster_row_entities(row: Any) -> set[str]:
+    title = row["title"] or ""
+    try:
+        smeta = json.loads(row["source_meta_json"] or "[]")
+    except Exception:
+        smeta = []
+    src_titles = " ".join((m.get("title") or "") for m in smeta)
+    return extract_entities(title, src_titles) | extract_entities(src_titles, "")
 
 
 def handle_late_arrivals(
@@ -770,9 +972,10 @@ def handle_late_arrivals(
     entries: list[dict[str, Any]],
     vecs: dict[int, array.array],
     max_days: float = 21.0,
+    dry_run: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[int]]:
     pub_rows = conn.execute(
-        "SELECT * FROM clusters WHERE status='published' AND centroid IS NOT NULL ORDER BY updated_at DESC LIMIT 120"
+        "SELECT * FROM clusters WHERE status='published' AND centroid IS NOT NULL ORDER BY updated_at DESC LIMIT 200"
     ).fetchall()
     if not pub_rows:
         return entries, [], []
@@ -782,35 +985,97 @@ def handle_late_arrivals(
     for r in pub_rows:
         lts = parse_iso_ts(r["last_article_at"] or r["updated_at"])
         if now_ts - lts <= max_days * 86400.0:
-            active_pub.append((r, bytes_to_vec(r["centroid"])))
+            active_pub.append((r, bytes_to_vec(r["centroid"]), _cluster_row_entities(r), lts))
     if not active_pub:
         return entries, [], []
 
     matched_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
     remaining: list[dict[str, Any]] = []
     already_src = {int(r[0]) for r in conn.execute("SELECT entry_id FROM cluster_sources WHERE restored_at IS NULL")}
+    already_src_urls: dict[str, str] = {}
+    for sr in conn.execute(
+        """
+        SELECT cs.url, cs.cluster_id
+        FROM cluster_sources cs
+        JOIN clusters c ON c.cluster_id = cs.cluster_id
+        WHERE cs.restored_at IS NULL AND c.status = 'published'
+        """
+    ):
+        cu = ds.canonical_url(sr["url"] or "")
+        if cu:
+            already_src_urls[cu] = sr["cluster_id"]
 
+    # Document frequency of entities across unread entries to distinguish rare story entities
+    ent_df: Counter[str] = Counter()
+    entry_ents: dict[int, set[str]] = {}
     for e in entries:
         eid = int(e["id"])
-        if eid in already_src or eid not in vecs:
+        et = html.unescape(e.get("title") or "").strip()
+        epl = strip_html(e.get("content") or "")
+        if epl.lower() in ("comments", "commenti"):
+            epl = ""
+        ents = extract_entities(et, epl)
+        entry_ents[eid] = ents
+        for ent in ents:
+            ent_df[ent] += 1
+
+    silent_dups: list[int] = []
+    for e in entries:
+        eid = int(e["id"])
+        cu = ds.canonical_url(e.get("url") or "")
+        if eid not in already_src and cu and cu in already_src_urls and not e.get("starred"):
+            dup_cid = already_src_urls[cu]
+            silent_dups.append(eid)
+            if not dry_run:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO cluster_sources(entry_id, cluster_id, feed_title, title, url, published_at, marked_read_at, restored_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        eid,
+                        dup_cid,
+                        html.unescape(((e.get("feed") or {}).get("title") or "RSS")).strip(),
+                        html.unescape(e.get("title") or "").strip(),
+                        (e.get("url") or "").strip(),
+                        e.get("published_at") or "",
+                        ds.iso_now(),
+                    ),
+                )
+            continue
+        title = html.unescape(e.get("title") or "").strip()
+        if eid in already_src or eid not in vecs or NOISE_TITLE_RE.search(title):
             remaining.append(e)
             continue
         v = vecs[eid]
+        e_ts = parse_iso_ts(e.get("published_at") or "")
+        e_ents = entry_ents.get(eid, set())
         best_sim = 0.0
         best_row = None
-        for r, cent in active_pub:
+        for r, cent, c_ents, lts in active_pub:
+            gap_days = abs(e_ts - lts) / 86400.0 if (e_ts and lts) else 0.0
+            if gap_days > 14.0:
+                continue
             sim = dot_vec(v, cent)
-            if sim > best_sim:
+            if sim < 0.67:
+                continue
+            rare_sh = {ent for ent in (e_ents & c_ents) if ent_df[ent] <= 10 and len(ent) >= 4}
+            is_match = (
+                (sim >= 0.75)
+                or (sim >= 0.685 and len(rare_sh) >= 1)
+                or (sim >= 0.67 and len(rare_sh) >= 2 and gap_days <= 5.0)
+            )
+            if is_match and sim > best_sim:
                 best_sim = sim
                 best_row = r
-        if best_row is not None and best_sim >= 0.80:
+        if best_row is not None:
             matched_by_cid[best_row["cluster_id"]].append(e)
         else:
             remaining.append(e)
 
+    digest_ids = today_digest_entry_ids()
     update_jobs: list[dict[str, Any]] = []
-    silent_dups: list[int] = []
-    for r, _ in active_pub:
+    for r, old_cent, _, _ in active_pub:
         cid = r["cluster_id"]
         new_es = matched_by_cid.get(cid)
         if not new_es:
@@ -825,16 +1090,7 @@ def handle_late_arrivals(
                 dossier_unread = False
 
         # Protect dossiers already included in todays Rassegna Quotidiana from mid-day v2 replacement
-        in_today_digest = False
-        if mf_eid:
-            try:
-                today_iso = datetime.now().strftime("%Y-%m-%d")
-                dm = Path(f"/srv/kindle/digests/Rassegna - {today_iso}.json")
-                if dm.is_file():
-                    dids = json.loads(dm.read_text(encoding="utf-8")).get("entry_ids") or []
-                    in_today_digest = int(mf_eid) in {int(x) for x in dids}
-            except Exception:
-                pass
+        in_today_digest = bool(mf_eid and int(mf_eid) in digest_ids)
         if dossier_unread and not in_today_digest:
             old_ids = json.loads(r["source_ids_json"] or "[]")
             old_entries = []
@@ -843,7 +1099,17 @@ def handle_late_arrivals(
                     old_entries.append(mf._req("GET", f"/v1/entries/{oid}"))
                 except Exception:
                     pass
-            combined = old_entries + new_es
+            old_curls = {ds.canonical_url(oe.get("url") or "") for oe in old_entries if ds.canonical_url(oe.get("url") or "")}
+            truly_new = [
+                ne for ne in new_es
+                if not ds.canonical_url(ne.get("url") or "") or ds.canonical_url(ne.get("url") or "") not in old_curls
+            ]
+            if not truly_new:
+                for ne in new_es:
+                    if not ne.get("starred"):
+                        silent_dups.append(int(ne["id"]))
+                continue
+            combined = old_entries + truly_new
             c_items = []
             for ce in combined:
                 ctitle = html.unescape(ce.get("title") or "").strip()
@@ -860,40 +1126,48 @@ def handle_late_arrivals(
                     "ts": parse_iso_ts(ce.get("published_at") or ""),
                     "vec": vecs.get(int(ce["id"])),
                 })
+            c_items = dedup_items_by_url(c_items)
+            if len(c_items) < 2:
+                continue
             c_items.sort(key=lambda x: (x["ts"], x["chars"]), reverse=True)
+            item_vecs = [x["vec"] for x in c_items if x.get("vec") is not None]
+            new_cent = mean_vec(item_vecs) if item_vecs else old_cent
             update_jobs.append({
                 "cluster_id": cid,
                 "version": int(r["version"] or 1) + 1,
                 "old_dossier_mf_id": mf_eid,
                 "items": c_items,
-                "centroid": bytes_to_vec(r["centroid"]),
+                "centroid": new_cent,
                 "feeds": sorted({x["feed"] for x in c_items}),
             })
         else:
             for ne in new_es:
                 plain = strip_html(ne.get("content") or "")
-                if len(plain) < 500:
+                if len(plain) < 500 and not ne.get("starred"):
                     silent_dups.append(int(ne["id"]))
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO cluster_sources(entry_id, cluster_id, feed_title, title, url, published_at, marked_read_at, restored_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
-                        """,
-                        (
-                            int(ne["id"]),
-                            cid,
-                            html.unescape(((ne.get("feed") or {}).get("title") or "RSS")).strip(),
-                            html.unescape(ne.get("title") or "").strip(),
-                            (ne.get("url") or "").strip(),
-                            ne.get("published_at") or "",
-                            ds.iso_now(),
-                        ),
-                    )
+                    if not dry_run:
+                        conn.execute(
+                            """
+                            INSERT OR REPLACE INTO cluster_sources(entry_id, cluster_id, feed_title, title, url, published_at, marked_read_at, restored_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                            """,
+                            (
+                                int(ne["id"]),
+                                cid,
+                                html.unescape(((ne.get("feed") or {}).get("title") or "RSS")).strip(),
+                                html.unescape(ne.get("title") or "").strip(),
+                                (ne.get("url") or "").strip(),
+                                ne.get("published_at") or "",
+                                ds.iso_now(),
+                            ),
+                        )
                 else:
                     remaining.append(ne)
-            if silent_dups:
-                mf.mark_read(silent_dups)
-                conn.commit()
+
+    silent_dups = sorted(set(silent_dups))
+    if silent_dups and not dry_run:
+        mf.mark_read(silent_dups)
+        conn.commit()
 
     return remaining, update_jobs, silent_dups
 
@@ -918,10 +1192,18 @@ def run_pipeline(
         _, mf = mf_client()
         dossier_feed_id = ensure_dossier_feed(mf)
         unread = fetch_all_unread(mf, exclude_feed_id=dossier_feed_id)
+        unread, exact_url_dups = dedup_unread_entries(unread)
+        if exact_url_dups:
+            if not dry_run:
+                mf.mark_read(exact_url_dups)
+            print(
+                f"[dedup] {'Would mark' if dry_run else 'Marked'} {len(exact_url_dups)} exact-URL duplicate unread entry/entries read.",
+                flush=True,
+            )
         print(f"[scan] Unread entries (excluding Dossier feed #{dossier_feed_id}): {len(unread)}", flush=True)
 
         vecs = compute_and_cache_embeddings(conn, unread)
-        remaining, update_jobs, silent_dups = handle_late_arrivals(conn, mf, unread, vecs)
+        remaining, update_jobs, silent_dups = handle_late_arrivals(conn, mf, unread, vecs, dry_run=dry_run)
         detected = detect_clusters(remaining, vecs)
 
         now_ts = time.time()
@@ -942,7 +1224,8 @@ def run_pipeline(
         total_dups_removed = sum(len(c["items"]) - 1 for c in detected)
         print(
             f"[scan] Detected {len(detected)} clusters ({total_cluster_articles} articles -> -{total_dups_removed} duplicates); "
-            f"eligible={len(eligible)}, debounced={debounced_count}, late_v2_updates={len(update_jobs)}, silent_dups={len(silent_dups)}",
+            f"eligible={len(eligible)}, debounced={debounced_count}, late_v2_updates={len(update_jobs)}, "
+            f"silent_dups={len(silent_dups)}, exact_url_dups={len(exact_url_dups)}",
             flush=True,
         )
 
@@ -968,6 +1251,8 @@ def run_pipeline(
                 "clusters_total": len(detected),
                 "articles_in_clusters": total_cluster_articles,
                 "duplicates_removed": total_dups_removed,
+                "exact_url_dups": len(exact_url_dups),
+                "silent_dups": len(silent_dups),
                 "eligible": len(eligible),
                 "debounced": debounced_count,
                 "preview": preview,
@@ -997,11 +1282,27 @@ def run_pipeline(
             conn.close()
             return {"ok": True, "processed": 0, "debounced": debounced_count, "silent_dups": len(silent_dups)}
 
+        valid_jobs: list[dict[str, Any]] = []
         for j in jobs:
+            j["items"] = dedup_items_by_url(j["items"])
+            if len(j["items"]) < 2:
+                continue
+            j["feeds"] = sorted({x["feed"] for x in j["items"]})
             ensure_full_text_for_cluster(mf, j)
             j["lang"] = detect_cluster_language(j["items"])
             j["prompt_items"] = select_prompt_sources(j["items"], max_sources=8)
             j["sources_block"] = build_sources_block(j["prompt_items"], lang=j["lang"])
+            valid_jobs.append(j)
+        jobs = valid_jobs
+        if not jobs:
+            conn.close()
+            return {
+                "ok": True,
+                "processed": 0,
+                "debounced": debounced_count,
+                "silent_dups": len(silent_dups),
+                "exact_url_dups": len(exact_url_dups),
+            }
 
         rich_jobs = [j for j in jobs if len(j["items"]) >= 4 or sum(x["chars"] for x in j["items"]) >= 6000]
         for j in jobs:
@@ -1119,7 +1420,7 @@ def run_pipeline(
                     factsheet_json=excluded.factsheet_json,
                     source_ids_json=excluded.source_ids_json, source_meta_json=excluded.source_meta_json,
                     centroid=excluded.centroid, last_article_at=excluded.last_article_at,
-                    synthesized_at=excluded.synthesized_at, updated_at=excluded.updated_at
+                    synthesized_at=excluded.synthesized_at, published_at=excluded.published_at, updated_at=excluded.updated_at
                 """,
                 (
                     cid,
@@ -1166,6 +1467,7 @@ def run_pipeline(
             "published": published,
             "debounced": debounced_count,
             "silent_dups": len(silent_dups),
+            "exact_url_dups": len(exact_url_dups),
         }
     finally:
         fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
@@ -1213,7 +1515,9 @@ def resynth_clusters(cluster_ids: list[str]) -> dict[str, Any]:
                     "published_at": ce.get("published_at") or "",
                     "ts": parse_iso_ts(ce.get("published_at") or ""),
                 })
-            if not c_items:
+            c_items = dedup_items_by_url(c_items)
+            if len(c_items) < 2:
+                print(f"[resynth] SKIP {cid}: fewer than 2 unique canonical sources after dedup ({len(c_items)})", flush=True)
                 continue
             c_items.sort(key=lambda x: (x["ts"], x["chars"]), reverse=True)
             vnum = int(row["version"] or 1) + 1
@@ -1291,15 +1595,31 @@ def resynth_clusters(cluster_ids: list[str]) -> dict[str, Any]:
             title, subtitle, body_html = ds.markdown_to_dossier_html(
                 j["dossier_md"], src_meta, version=ver, pipeline_label="Qwen3.5-4B -> Gemma-4-E4B", lang=lcode, media=media_items
             )
+            src_ids = [int(x["id"]) for x in ordered_all]
             conn.execute(
                 """
                 UPDATE clusters SET
                     status=?, version=?, dossier_guid=?, title=?, subtitle=?,
-                    summary_md=?, summary_html=?, factsheet_json=?, source_meta_json=?,
-                    synthesized_at=?, updated_at=?
+                    summary_md=?, summary_html=?, factsheet_json=?, source_ids_json=?, source_meta_json=?,
+                    synthesized_at=?, published_at=?, updated_at=?
                 WHERE cluster_id=?
                 """,
-                ("ready", ver, guid, title, subtitle, j["dossier_md"], body_html, j["factsheet"], json.dumps(src_meta, ensure_ascii=False), now, now, cid),
+                (
+                    "ready",
+                    ver,
+                    guid,
+                    title,
+                    subtitle,
+                    j["dossier_md"],
+                    body_html,
+                    j["factsheet"],
+                    json.dumps(src_ids),
+                    json.dumps(src_meta, ensure_ascii=False),
+                    now,
+                    now,
+                    now,
+                    cid,
+                ),
             )
             conn.commit()
             pub_res = publish_and_mark_read(
@@ -1313,6 +1633,354 @@ def resynth_clusters(cluster_ids: list[str]) -> dict[str, Any]:
             print(f"[resynth publish] OK {cid} v{ver} ({lcode}) -> Miniflux #{mid}: {title}", flush=True)
         conn.close()
         return {"ok": True, "processed": len(published), "published": published}
+    finally:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+        lock_fp.close()
+
+
+def find_fragmented_dossiers(
+    conn,
+    mf: krs.MinifluxClient,
+    min_sim: float = 0.72,
+    max_days: float = 21.0,
+    protected_mf_ids: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Find connected groups of overlapping unread, unstarred published dossiers safe to consolidate."""
+    prot = set(protected_mf_ids or set())
+    pub_rows = conn.execute(
+        "SELECT * FROM clusters WHERE status='published' AND centroid IS NOT NULL ORDER BY updated_at DESC"
+    ).fetchall()
+    now_ts = time.time()
+    candidates = []
+    for r in pub_rows:
+        mid = r["miniflux_entry_id"]
+        if not mid or int(mid) in prot:
+            continue
+        lts = parse_iso_ts(r["last_article_at"] or r["updated_at"])
+        if lts and (now_ts - lts) > max_days * 86400.0:
+            continue
+        try:
+            me = mf._req("GET", f"/v1/entries/{int(mid)}")
+        except Exception:
+            continue
+        if not me or me.get("status") != "unread" or me.get("starred"):
+            continue
+        smeta = json.loads(r["source_meta_json"] or "[]")
+        uniq_urls = {ds.canonical_url(m.get("url") or "") for m in smeta if ds.canonical_url(m.get("url") or "")}
+        candidates.append({
+            "row": dict(r),
+            "vec": bytes_to_vec(r["centroid"]),
+            "lts": lts,
+            "uniq_count": len(uniq_urls) or len(smeta),
+        })
+
+    m = len(candidates)
+    adj: dict[int, list[tuple[int, float]]] = defaultdict(list)
+    for i in range(m):
+        ci = candidates[i]
+        for j in range(i + 1, m):
+            cj = candidates[j]
+            if ci["lts"] and cj["lts"] and abs(ci["lts"] - cj["lts"]) > max_days * 86400.0:
+                continue
+            sim = dot_vec(ci["vec"], cj["vec"])
+            if sim >= min_sim:
+                adj[i].append((j, sim))
+                adj[j].append((i, sim))
+
+    seen: set[int] = set()
+    groups: list[dict[str, Any]] = []
+    for i in range(m):
+        if i in seen or not adj[i]:
+            continue
+        comp: list[int] = []
+        stack = [i]
+        seen.add(i)
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, _ in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+        comp.sort(key=lambda idx: (candidates[idx]["uniq_count"], candidates[idx]["lts"]), reverse=True)
+        edge_sims = [round(s, 3) for u in comp for v, s in adj[u] if u < v]
+        groups.append({
+            "primary": candidates[comp[0]]["row"],
+            "secondaries": [candidates[idx]["row"] for idx in comp[1:]],
+            "edge_sims": edge_sims,
+        })
+
+    groups.sort(key=lambda g: len(g["secondaries"]), reverse=True)
+    return groups
+
+
+def finalize_consolidated_secondaries(
+    conn,
+    mf: krs.MinifluxClient,
+    primary_cid: str,
+    secondaries: list[dict[str, Any]],
+) -> list[int]:
+    """After unified dossier is published, mark secondary dossier entries read, status='merged', and repoint sources."""
+    now = ds.iso_now()
+    sec_mf_ids: list[int] = []
+    for sec in secondaries:
+        scid = sec["cluster_id"]
+        smid = sec.get("miniflux_entry_id")
+        if smid:
+            sec_mf_ids.append(int(smid))
+        conn.execute("UPDATE clusters SET status='merged', updated_at=? WHERE cluster_id=?", (now, scid))
+        conn.execute(
+            "UPDATE cluster_sources SET cluster_id=? WHERE cluster_id=? AND restored_at IS NULL",
+            (primary_cid, scid),
+        )
+    if sec_mf_ids:
+        mf.mark_read(sorted(set(sec_mf_ids)))
+    conn.commit()
+    return sorted(set(sec_mf_ids))
+
+
+def consolidate_dossiers(
+    min_sim: float = 0.72,
+    limit: int = 15,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Merge fragmented published unread dossiers on the same story into one unified v(N+1) dossier."""
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_fp = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return {"ok": False, "error": "already_running"}
+
+    try:
+        conn = ds.init_db()
+        _, mf = mf_client()
+        dossier_feed_id = ensure_dossier_feed(mf)
+        digest_ids = today_digest_entry_ids()
+        groups = find_fragmented_dossiers(conn, mf, min_sim=min_sim, protected_mf_ids=digest_ids)
+
+        if dry_run:
+            preview = []
+            for g in groups[:limit]:
+                preview.append({
+                    "primary": {"cluster_id": g["primary"]["cluster_id"], "mf_id": g["primary"]["miniflux_entry_id"], "title": g["primary"]["title"]},
+                    "secondaries": [{"cluster_id": s["cluster_id"], "mf_id": s["miniflux_entry_id"], "title": s["title"]} for s in g["secondaries"]],
+                    "edge_sims": g["edge_sims"],
+                })
+            conn.close()
+            return {"ok": True, "dry_run": True, "groups_found": len(groups), "preview": preview}
+
+        if not groups:
+            conn.close()
+            return {"ok": True, "consolidated": 0}
+
+        # Load cached embeddings + unread pool so any matching orphan articles join the unified dossier in the same pass
+        unread_raw = fetch_all_unread(mf, exclude_feed_id=dossier_feed_id)
+        unread, exact_url_dups = dedup_unread_entries(unread_raw)
+        if exact_url_dups:
+            mf.mark_read(exact_url_dups)
+        vecs = compute_and_cache_embeddings(conn, unread)
+        all_vecs = dict(vecs)
+        for er in conn.execute("SELECT entry_id, vec FROM entry_embeddings"):
+            all_vecs.setdefault(int(er["entry_id"]), bytes_to_vec(er["vec"]))
+
+        ent_df: Counter[str] = Counter()
+        unread_meta = []
+        for e in unread:
+            eid = int(e["id"])
+            if eid not in vecs:
+                continue
+            et = html.unescape(e.get("title") or "").strip()
+            if NOISE_TITLE_RE.search(et):
+                continue
+            epl = strip_html(e.get("content") or "")
+            if epl.lower() in ("comments", "commenti"):
+                epl = ""
+            ents = extract_entities(et, epl)
+            for ent in ents:
+                ent_df[ent] += 1
+            unread_meta.append((e, vecs[eid], ents, parse_iso_ts(e.get("published_at") or "")))
+
+        claimed_unread: set[int] = set()
+        jobs = []
+        for g in groups[:limit]:
+            prim = g["primary"]
+            secs = g["secondaries"]
+            cid = prim["cluster_id"]
+            all_rows = [prim] + secs
+            all_sids: list[int] = []
+            group_ents: set[str] = set()
+            group_vecs: list[array.array] = []
+            group_lts = 0.0
+            for r in all_rows:
+                group_ents |= _cluster_row_entities(r)
+                if r.get("centroid"):
+                    group_vecs.append(bytes_to_vec(r["centroid"]))
+                group_lts = max(group_lts, parse_iso_ts(r.get("last_article_at") or r.get("updated_at") or ""))
+                for sid in json.loads(r["source_ids_json"] or "[]"):
+                    all_sids.append(int(sid))
+            group_cent = mean_vec(group_vecs) if group_vecs else bytes_to_vec(prim["centroid"])
+
+            # Sweep matching unread orphan articles into this consolidated group in the same pass
+            swept_entries: list[dict[str, Any]] = []
+            for e, ev, e_ents, e_ts in unread_meta:
+                eid = int(e["id"])
+                if eid in claimed_unread:
+                    continue
+                gap_d = abs(e_ts - group_lts) / 86400.0 if (e_ts and group_lts) else 0.0
+                if gap_d > 14.0:
+                    continue
+                sim = dot_vec(ev, group_cent)
+                if sim < 0.67:
+                    continue
+                rare_sh = {ent for ent in (e_ents & group_ents) if ent_df[ent] <= 10 and len(ent) >= 4}
+                if (sim >= 0.75) or (sim >= 0.685 and len(rare_sh) >= 1) or (sim >= 0.67 and len(rare_sh) >= 2 and gap_d <= 5.0):
+                    swept_entries.append(e)
+                    claimed_unread.add(eid)
+
+            fetched_entries: list[dict[str, Any]] = []
+            for sid in sorted(set(all_sids)):
+                try:
+                    fetched_entries.append(mf._req("GET", f"/v1/entries/{sid}"))
+                except Exception:
+                    pass
+            fetched_entries.extend(swept_entries)
+
+            c_items = []
+            for ce in fetched_entries:
+                ctitle = html.unescape(ce.get("title") or "").strip()
+                cplain = strip_html(ce.get("content") or "")
+                c_items.append({
+                    "entry": ce,
+                    "id": int(ce["id"]),
+                    "feed": html.unescape(((ce.get("feed") or {}).get("title") or "RSS")).strip(),
+                    "title": ctitle,
+                    "plain": cplain,
+                    "chars": len(cplain),
+                    "url": (ce.get("url") or "").strip(),
+                    "published_at": ce.get("published_at") or "",
+                    "ts": parse_iso_ts(ce.get("published_at") or ""),
+                    "vec": all_vecs.get(int(ce["id"])),
+                })
+            c_items = dedup_items_by_url(c_items)
+            if len(c_items) < 2:
+                continue
+            c_items.sort(key=lambda x: (x["ts"], x["chars"]), reverse=True)
+            item_vecs = [x["vec"] for x in c_items if x.get("vec") is not None]
+            unified_cent = mean_vec(item_vecs) if item_vecs else group_cent
+            vnum = int(prim.get("version") or 1) + 1
+            j = {
+                "cluster_id": cid,
+                "version": vnum,
+                "old_dossier_mf_id": prim["miniflux_entry_id"],
+                "secondaries": secs,
+                "swept_count": len(swept_entries),
+                "items": c_items,
+                "centroid": unified_cent,
+                "feeds": sorted({x["feed"] for x in c_items}),
+            }
+            ensure_full_text_for_cluster(mf, j)
+            j["lang"] = detect_cluster_language(j["items"])
+            j["prompt_items"] = select_prompt_sources(j["items"], max_sources=8)
+            j["sources_block"] = build_sources_block(j["prompt_items"], lang=j["lang"])
+            print(
+                f"[consolidate] Queued {cid} v{vnum} (merging +{len(secs)} fragmented dossier(s), +{len(swept_entries)} orphan(s) -> {len(c_items)} unique sources, lang={j['lang']})",
+                flush=True,
+            )
+            jobs.append(j)
+
+        if not jobs:
+            conn.close()
+            return {"ok": True, "consolidated": 0}
+
+        with ManagedLlamaServer(STAGE1_MODEL, GEN_PORT, ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"], "stage1_qwen35") as s1:
+            for idx, j in enumerate(jobs, 1):
+                lang = j["lang"]
+                sys1 = STAGE1_SYSTEM_EN if lang == "en" else STAGE1_SYSTEM_IT
+                up1 = (
+                    "Extract the strictly grounded English fact sheet from these numbered sources:\n\n"
+                    if lang == "en"
+                    else "Estrai la scheda fattuale rigorosa in italiano da queste fonti numerate:\n\n"
+                ) + j["sources_block"]
+                fs_text, m1 = s1.chat(sys1, up1, max_tokens=600, temp=0.2)
+                j["factsheet"] = fs_text
+                j["stage1_meta"] = m1
+                print(f"  [consolidate stage1 {idx}/{len(jobs)}] {j['cluster_id']} ({lang}): {m1['wall_sec']}s tg={m1['tg_tps']}", flush=True)
+
+        with ManagedLlamaServer(STAGE2_MODEL, GEN_PORT, ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "8192", "--parallel", "1", "--reasoning", "off"], "stage2_gemma4") as s2:
+            for idx, j in enumerate(jobs, 1):
+                lang = j["lang"]
+                sys2 = STAGE2_SYSTEM_EN if lang == "en" else STAGE2_SYSTEM_IT
+                if lang == "en":
+                    up2 = (
+                        "=== (A) NUMBERED ORIGINAL SOURCES ===\n" + j["sources_block"]
+                        + "\n\n=== (B) FACT SHEET TO VERIFY ===\n" + j["factsheet"]
+                        + "\n\nWrite the magazine dossier in English now, fact-checking every claim against ORIGINAL SOURCES (A) and weaving outlet perspectives directly into the prose."
+                    )
+                else:
+                    up2 = (
+                        "=== (A) FONTI ORIGINALI NUMERATE ===\n" + j["sources_block"]
+                        + "\n\n=== (B) SCHEDA FATTUALE DA VERIFICARE ===\n" + j["factsheet"]
+                        + "\n\nScrivi ora il dossier in italiano verificando ogni fatto sulle FONTI ORIGINALI (A) e intrecciando le prospettive delle singole testate direttamente nel testo con citazione [n]."
+                    )
+                md_text, m2 = s2.chat(sys2, up2, max_tokens=1200, temp=0.25)
+                j["dossier_md"] = md_text
+                j["stage2_meta"] = m2
+                print(f"  [consolidate stage2 {idx}/{len(jobs)}] {j['cluster_id']} ({lang}): {m2['wall_sec']}s tg={m2['tg_tps']}", flush=True)
+
+        published = []
+        now = ds.iso_now()
+        for j in jobs:
+            cid = j["cluster_id"]
+            ver = int(j["version"])
+            lcode = j["lang"]
+            guid = f"urn:proxmox-kindle:dossier:{cid}:v{ver}"
+            p_ids = {x["id"] for x in j["prompt_items"]}
+            ordered_all = list(j["prompt_items"]) + [x for x in j["items"] if x["id"] not in p_ids]
+            src_meta = [
+                {"id": int(x["id"]), "feed_title": x["feed"], "title": x["title"], "url": x["url"], "published_at": x["published_at"]}
+                for x in ordered_all
+            ]
+            src_ids = [int(x["id"]) for x in ordered_all]
+            last_art_iso = max((x["published_at"] for x in ordered_all if x["published_at"]), default=now)
+            media_items = ds.extract_cluster_media(ordered_all, max_media=5)
+            title, subtitle, body_html = ds.markdown_to_dossier_html(
+                j["dossier_md"], src_meta, version=ver, pipeline_label="Qwen3.5-4B -> Gemma-4-E4B", lang=lcode, media=media_items
+            )
+            conn.execute(
+                """
+                UPDATE clusters SET
+                    status='ready', version=?, dossier_guid=?, title=?, subtitle=?,
+                    summary_md=?, summary_html=?, factsheet_json=?, source_ids_json=?, source_meta_json=?,
+                    centroid=?, last_article_at=?, synthesized_at=?, published_at=?, updated_at=?
+                WHERE cluster_id=?
+                """,
+                (
+                    ver, guid, title, subtitle, j["dossier_md"], body_html, j["factsheet"],
+                    json.dumps(src_ids), json.dumps(src_meta, ensure_ascii=False),
+                    j["centroid"].tobytes() if j.get("centroid") is not None else None,
+                    last_art_iso, now, now, now, cid,
+                ),
+            )
+            conn.commit()
+            pub_res = publish_and_mark_read(
+                conn, mf, dossier_feed_id, cid, guid, title, ordered_all, old_dossier_mf_id=j["old_dossier_mf_id"]
+            )
+            sec_read_ids = finalize_consolidated_secondaries(conn, mf, cid, j["secondaries"])
+            pub_res["title"] = title
+            pub_res["version"] = ver
+            pub_res["merged_secondaries"] = [s["cluster_id"] for s in j["secondaries"]]
+            pub_res["secondary_mf_marked_read"] = sec_read_ids
+            pub_res["swept_orphans"] = j["swept_count"]
+            published.append(pub_res)
+            print(
+                f"[consolidate publish] OK {cid} v{ver} -> Miniflux #{pub_res['miniflux_entry_id']} "
+                f"(merged {len(j['secondaries'])} secondary dossier(s), {len(ordered_all)} unique sources): {title}",
+                flush=True,
+            )
+
+        conn.close()
+        return {"ok": True, "consolidated": len(published), "published": published}
     finally:
         fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
         lock_fp.close()
@@ -1339,6 +2007,11 @@ def main() -> int:
     p_res = sub.add_parser("resynth", help="Re-synthesize existing clusters as v(N+1)")
     p_res.add_argument("cluster_ids", nargs="+")
 
+    p_cons = sub.add_parser("consolidate", help="Consolidate fragmented published unread dossiers on the same story")
+    p_cons.add_argument("--min-sim", type=float, default=0.72)
+    p_cons.add_argument("--limit", type=int, default=15)
+    p_cons.add_argument("--dry-run", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "scan":
         res = run_pipeline(limit=args.limit, force=True, dry_run=True, min_feeds=args.min_feeds)
@@ -1364,6 +2037,10 @@ def main() -> int:
         res = resynth_clusters(args.cluster_ids)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("ok") else 1
+    if args.cmd == "consolidate":
+        res = consolidate_dossiers(min_sim=args.min_sim, limit=args.limit, dry_run=args.dry_run)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if (res.get("ok") or res.get("error") == "already_running") else 1
     return 0
 
 
