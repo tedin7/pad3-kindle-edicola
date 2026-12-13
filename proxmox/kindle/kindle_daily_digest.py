@@ -145,6 +145,20 @@ def select_balanced_entries(
     return selected
 
 
+DIGEST_CATEGORY_ORDER = ["00 - Dossier", "Italy", "World News", "Economia", "Dati", "Science", "Technology", "Culture"]
+
+
+def order_digest_categories(categories: Any) -> list[str]:
+    present = list(categories)
+    return [c for c in DIGEST_CATEGORY_ORDER if c in present] + sorted(c for c in present if c not in DIGEST_CATEGORY_ORDER)
+
+
+def digest_section_label(cat: str) -> str:
+    if cat == "00 - Dossier":
+        return "Prima Pagina · Dossier"
+    return cat
+
+
 def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str, Any]:
     cfg = krs.load_config()
     mf = krs.MinifluxClient(cfg["miniflux_url"], cfg["api_key"])
@@ -157,13 +171,12 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
     if not chosen:
         return {"ok": False, "message": "Nessun articolo non letto disponibile per la rassegna."}
 
-    # Group chosen articles by category in stable reading order
-    order_pref = ["Italy", "World News", "Economia", "Dati", "Science", "Technology", "Culture"]
+    # Group chosen articles by category in stable reading order (Dossiers first as Prima Pagina)
     by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in chosen:
         cat = ((e.get("feed") or {}).get("category") or {}).get("title") or "Generale"
         by_cat[cat].append(e)
-    ordered_cats = [c for c in order_pref if c in by_cat] + sorted(c for c in by_cat if c not in order_pref)
+    ordered_cats = order_digest_categories(by_cat.keys())
 
     chapters: list[dict[str, Any]] = []
     all_images: list[dict[str, Any]] = []
@@ -193,7 +206,7 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
                 cover_hero = hero_pil
 
             fname = f"ch_{chap_idx:03d}.xhtml"
-            kicker = f"{cat.upper()}  ·  {feed_title}"
+            kicker = f"{digest_section_label(cat).upper()}  ·  {feed_title}"
             meta_line = "  ·  ".join(p for p in [author if author != feed_title else "", pub, f"~{rt} min"] if p)
             xhtml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -242,7 +255,8 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
         cat_chaps = [c for c in chapters if c["cat"] == cat]
         if not cat_chaps:
             continue
-        briefing_parts.append(f'<h2 class="digest-sec">{html.escape(cat)} ({len(cat_chaps)})</h2><ul class="digest-list">')
+        sec_label = digest_section_label(cat)
+        briefing_parts.append(f'<h2 class="digest-sec">{html.escape(sec_label)} ({len(cat_chaps)})</h2><ul class="digest-list">')
         sub_nav = []
         for c in cat_chaps:
             briefing_parts.append(
@@ -252,7 +266,7 @@ def generate_daily_digest(max_items: int = 24, upload: bool = True) -> dict[str,
             sub_nav.append(f'<li><a href="{c["href"]}">{html.escape(c["feed"])}: {html.escape(c["title"])}</a></li>')
         briefing_parts.append("</ul>")
         nav_sections.append(
-            f'<li><a href="{cat_chaps[0]["href"]}">{html.escape(cat)}</a><ol>{"".join(sub_nav)}</ol></li>'
+            f'<li><a href="{cat_chaps[0]["href"]}">{html.escape(sec_label)}</a><ol>{"".join(sub_nav)}</ol></li>'
         )
 
     briefing_xhtml = f"""<?xml version="1.0" encoding="UTF-8"?>

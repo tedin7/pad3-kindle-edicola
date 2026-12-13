@@ -1,5 +1,5 @@
 [Unit]
-Description=Pre-digest Option A Dossier Clustering before 07:00 Daily Newspaper
+Description=Pre-digest Option A Dossier Consolidation & Clustering before 07:00 Daily Newspaper
 After=network-online.target docker.service kindle-companion-api.service
 
 [Service]
@@ -8,4 +8,5 @@ Nice=19
 IOSchedulingClass=idle
 CPUQuota=400%
 MemoryMax=7G
+ExecStartPre=-/srv/kindle/venv/bin/python /srv/kindle/kindle_clusters.py consolidate --limit 3
 ExecStart=/srv/kindle/venv/bin/python /srv/kindle/kindle_clusters.py run --mode auto --force --limit 8

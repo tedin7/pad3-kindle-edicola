@@ -158,11 +158,24 @@ _VISUAL_FEED_RE = re.compile(
 )
 
 
+_BBC_THUMB_RE = re.compile(
+    r"(https?://ichef\.bbci\.co\.uk/(?:ace/standard|news)/)(?:144|208|240|320|400|480)(/)",
+    re.I,
+)
+
+
+def upgrade_image_url(url: str) -> str:
+    """Upgrade known low-res RSS thumbnail URLs (e.g. BBC 240px -> 976px) without touching signed URLs."""
+    u = (url or "").strip()
+    if not u:
+        return u
+    return _BBC_THUMB_RE.sub(r"\g<1>976\g<2>", u)
+
+
 def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int = 5) -> list[dict[str, Any]]:
     """
-    Deterministically extract up to max_media clean, relevant editorial images or inline SVG charts
-    from the raw Miniflux source entries. Prevents sidebar/related-story leakage (e.g. Guardian
-    roundup cards) by taking only the lead image from general news feeds and up to 2 from visual/data feeds.
+    Deterministically extract up to max_media clean, high-res editorial images or inline SVG charts
+    from raw/enriched source entries (preferring extra_hero og:image over low-res RSS thumbnails).
     """
     candidates: list[dict[str, Any]] = []
     seen_norm: set[str] = set()
@@ -171,6 +184,10 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
         u2 = u.split("#", 1)[0].strip()
         base = u2.split("?", 1)[0].rstrip("/").lower()
         return base
+
+    def is_tiny_thumb(u: str) -> bool:
+        ul = u.lower()
+        return bool(re.search(r"(/240/|/144/|[?&](?:w|width)=(?:140|150|180|200|240)\b)", ul))
 
     for idx, src in enumerate(ordered_sources, 1):
         raw_entry = src.get("entry") or {}
@@ -200,6 +217,25 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
             })
             taken_here += 1
 
+        extra_hero = upgrade_image_url((src.get("extra_hero") or "").strip())
+        if extra_hero and taken_here < per_src_cap and not _BAD_IMG_RE.search(extra_hero):
+            nu = norm_url(extra_hero)
+            if nu not in seen_norm:
+                seen_norm.add(nu)
+                prio = 90 if is_visual_feed else 78
+                if is_tiny_thumb(extra_hero):
+                    prio -= 40
+                candidates.append({
+                    "kind": "img",
+                    "url": extra_hero,
+                    "alt": "",
+                    "caption": "",
+                    "feed": feed,
+                    "source_idx": idx,
+                    "priority": prio,
+                })
+                taken_here += 1
+
         if taken_here < per_src_cap:
             for m in re.finditer(r"<img\b[^>]*>", content_html, re.I):
                 if taken_here >= per_src_cap:
@@ -208,7 +244,7 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
                 sm = re.search(r"\bsrc=['\"](https?://[^'\"]+)['\"]", tag, re.I)
                 if not sm:
                     continue
-                url = html.unescape(sm.group(1)).strip()
+                url = upgrade_image_url(html.unescape(sm.group(1)).strip())
                 if _BAD_IMG_RE.search(url):
                     continue
                 wm = re.search(r"\bwidth=['\"]?(\d+)", tag, re.I)
@@ -228,8 +264,8 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
                     prio += 20
                 if alt and len(alt) >= 15:
                     prio += 15
-                if "/240/" in url or "w=240" in url:
-                    prio -= 35
+                if is_tiny_thumb(url):
+                    prio -= 40
                 candidates.append({
                     "kind": "img",
                     "url": url,
@@ -243,7 +279,7 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
 
         if taken_here == 0:
             for enc in (raw_entry.get("enclosures") or []):
-                eurl = (enc.get("url") or "").strip()
+                eurl = upgrade_image_url((enc.get("url") or "").strip())
                 emime = (enc.get("mime_type") or "").lower()
                 if not eurl or not ("image" in emime or re.search(r"\.(jpe?g|png|webp)(\?|$)", eurl, re.I)):
                     continue
@@ -254,8 +290,8 @@ def extract_cluster_media(ordered_sources: list[dict[str, Any]], max_media: int 
                     continue
                 seen_norm.add(nu)
                 prio = 55 if is_visual_feed else 45
-                if "/240/" in eurl:
-                    prio -= 30
+                if is_tiny_thumb(eurl):
+                    prio -= 40
                 candidates.append({
                     "kind": "img",
                     "url": eurl,
@@ -554,11 +590,11 @@ a{{color:#1a4b8c;}}
     return 200, page
 
 
-def build_status_payload(db_path: Path = DOSSIERS_DB) -> dict[str, Any]:
+def build_status_payload(db_path: Path | None = None) -> dict[str, Any]:
     import subprocess
     from datetime import timedelta
 
-    conn = init_db(db_path)
+    conn = init_db(db_path or DOSSIERS_DB)
     now_dt = datetime.now(timezone.utc)
     cut_24h = (now_dt - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cut_7d = (now_dt - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -631,9 +667,12 @@ def build_status_payload(db_path: Path = DOSSIERS_DB) -> dict[str, Any]:
             all_present = False
         models_info.append({"nome": name, "ruolo": role, "presente": ex, "dimensione_mb": sz_mb})
 
-    timer_state = subprocess.run(
-        ["systemctl", "is-enabled", "kindle-clusters.timer"], text=True, capture_output=True
-    ).stdout.strip() or "disabled"
+    try:
+        timer_state = subprocess.run(
+            ["systemctl", "is-enabled", "kindle-clusters.timer"], text=True, capture_output=True
+        ).stdout.strip() or "disabled"
+    except Exception:
+        timer_state = "unknown"
     llama_bin = Path("/srv/kindle/llama/current/llama-server").is_file()
 
     return {

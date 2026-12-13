@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -61,10 +61,33 @@ STOP_ENTITIES = {
     "prima", "senza", "contro", "verso", "quando", "quello", "questa", "questo", "molto",
     "sempre", "ancora", "nuovo", "nuova", "nuovi", "nuove", "giorno", "giorni",
     "settimana", "settimane", "storia", "storie", "altre", "altro", "altri",
+    "intelligenza", "artificiale",
     "bbc", "guardian", "post", "npr", "reuters", "associated", "press", "linkiesta",
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     "january", "february", "march", "april", "june", "july", "august", "september",
     "october", "november", "december", "dicembre", "novembre", "gennaio",
+}
+
+CROSS_LINGUAL_SYNONYMS = {
+    "ucraina": "ukraine", "ucraino": "ukraine", "ucraini": "ukraine", "ucraine": "ukraine",
+    "cina": "china", "cinese": "china", "cinesi": "china",
+    "israele": "israel", "israeliano": "israel", "israeliani": "israel", "israeliana": "israel",
+    "germania": "germany", "tedesco": "germany", "tedesca": "germany", "tedeschi": "germany",
+    "francia": "france", "francese": "france", "francesi": "france",
+    "spagna": "spain", "spagnolo": "spain", "spagnola": "spain",
+    "giappone": "japan", "giapponese": "japan", "giapponesi": "japan",
+    "corea": "korea", "coreano": "korea", "coreani": "korea",
+    "siria": "syria", "siriano": "syria", "siriani": "syria",
+    "gange": "ganges", "avana": "havana", "elefante": "elephant", "elefanti": "elephant",
+    "sassonia": "saxony", "belgrado": "belgrade", "londra": "london", "parigi": "paris",
+    "mosca": "moscow", "pechino": "beijing", "gerusalemme": "jerusalem",
+    "turchia": "turkey", "egitto": "egypt", "brasile": "brazil", "messico": "mexico",
+    "svizzera": "switzerland", "belgio": "belgium", "olanda": "netherlands",
+    "svezia": "sweden", "polonia": "poland", "ungheria": "hungary", "grecia": "greece",
+    "sciopero": "strike", "terremoto": "earthquake", "esplosione": "explosion",
+    "vaccini": "vaccines", "vaccino": "vaccine", "dazi": "tariffs",
+    "satelliti": "satellites", "satellite": "satellite", "grattacielo": "skyscraper",
+    "spada": "sword", "tigre": "tiger", "carcere": "prison", "scuola": "school",
 }
 
 NOISE_TITLE_RE = re.compile(
@@ -72,12 +95,21 @@ NOISE_TITLE_RE = re.compile(
     r"le prime pagine di oggi|evening post|le canzoni|un regalo (?:di natale )?al giorno|"
     r"morning news brief|celebripost|is hiring)\b"
     r"|^\s*ep\.?\s*\d+\b"
-    r"|^\s*the download\s*:"
+    r"|^\s*(?:the download|first thing|friday briefing|afternoon update|morning mail)\s*:"
     r"|\.\s+and,\s+"
     r"|\b(?:lunedì|martedì|mercoledì|giovedì|venerdì|sabato|domenica)\s+\d{1,2}\s+"
     r"(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\b",
     re.I,
 )
+
+_IGNORE_OUTBOUND_DOMAINS = (
+    "news.ycombinator.com", "twitter.com", "x.com", "youtube.com", "youtu.be",
+    "wikipedia.org", "creativecommons.org", "apple.com", "play.google.com",
+    "instagram.com", "facebook.com", "linkedin.com", "reddit.com", "t.co",
+    "bit.ly", "amzn.to", "amazon.com", "bookshop.org", "goodreads.com",
+    "spotify.com", "podcasts.apple.com", "normattiva.it", "gazzettaufficiale.it",
+)
+_OUTBOUND_ASSET_RE = re.compile(r"\.(?:jpe?g|png|gif|webp|svg|css|js|mp3|mp4|ico|woff2?)$", re.I)
 
 STAGE1_SYSTEM_IT = """Sei un analista giornalistico specializzato in estrazione fattuale multi-fonte.
 Ricevi più articoli RSS (in italiano e/o inglese) che coprono la stessa notizia.
@@ -241,10 +273,55 @@ def extract_entities(title: str, snippet: str) -> set[str]:
         low = tok.lower()
         if low not in STOP_ENTITIES and len(low) >= 4:
             ents.add(low)
-    for tok in re.findall(r"\b[a-zà-ý]{5,}\b", title.lower()):
-        if tok not in STOP_ENTITIES:
+    for tok in re.findall(r"\b[a-zà-ý]{4,}\b", title.lower()):
+        if tok not in STOP_ENTITIES and (len(tok) >= 5 or tok in CROSS_LINGUAL_SYNONYMS):
             ents.add(tok)
+    for tok in list(ents):
+        mapped = CROSS_LINGUAL_SYNONYMS.get(tok)
+        if mapped:
+            ents.add(mapped)
     return ents
+
+
+def extract_outbound_urls(raw_html: str, own_canonical_url: str = "") -> set[str]:
+    """Extract normalized specific external primary-source URLs referenced inside an article body."""
+    if not raw_html:
+        return set()
+    own_host = ""
+    if own_canonical_url:
+        parts = own_canonical_url.split("/")
+        own_host = parts[2] if len(parts) > 2 else ""
+    out: set[str] = set()
+    for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', raw_html, re.I):
+        cu = ds.canonical_url(html.unescape(href))
+        if not cu or cu == own_canonical_url:
+            continue
+        parts = cu.split("/")
+        host = parts[2] if len(parts) > 2 else ""
+        path = "/".join(parts[3:]) if len(parts) > 3 else ""
+        if not host or not path or len(path) < 12:
+            continue
+        if host == own_host or any(host == d or host.endswith("." + d) for d in _IGNORE_OUTBOUND_DOMAINS):
+            continue
+        if _OUTBOUND_ASSET_RE.search(path.split("?", 1)[0]):
+            continue
+        out.add(cu)
+    return out
+
+
+def prune_old_embeddings(conn, keep_days: int = 45) -> int:
+    """Remove stale unreferenced entry_embeddings older than keep_days to keep SQLite compact."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cur = conn.execute(
+        """
+        DELETE FROM entry_embeddings
+        WHERE updated_at < ?
+          AND entry_id NOT IN (SELECT entry_id FROM cluster_sources WHERE restored_at IS NULL)
+        """,
+        (cutoff,),
+    )
+    conn.commit()
+    return int(cur.rowcount or 0)
 
 
 def title_tokens(title: str) -> set[str]:
@@ -615,12 +692,27 @@ def select_canonical_restore_ids(src_rows: list[Any]) -> list[int]:
     return sorted(set(restored))
 
 
+def _build_gray_zone_prompt(ai: dict[str, Any], aj: dict[str, Any]) -> str:
+    da = (ai.get("published_at") or "")[:10]
+    db = (aj.get("published_at") or "")[:10]
+    sa = (ai.get("plain") or "")[:220]
+    sb = (aj.get("plain") or "")[:220]
+    return (
+        "Do these two news articles cover the EXACT SAME specific news event, announcement, "
+        "or research study (not merely the same broad topic)? Answer strictly YES or NO.\n\n"
+        f"[A] ({ai['feed']}, {da}) {ai['title']}\n{sa}\n\n"
+        f"[B] ({aj['feed']}, {db}) {aj['title']}\n{sb}"
+    )
+
+
 def detect_clusters(
     entries: list[dict[str, Any]],
     vecs: dict[int, array.array],
     max_days: float = 21.0,
+    gray_zone_judge: Any = None,
+    use_llm_gray_zone: bool = False,
 ) -> list[dict[str, Any]]:
-    """Precision cross-lingual IT<->EN clustering with rare-entity & anti-chaining guards."""
+    """Precision cross-lingual IT<->EN clustering with citation graph, rare-entity & gray-zone guards."""
     deduped_entries, _ = dedup_unread_entries(entries)
     items = []
     for e in deduped_entries:
@@ -630,11 +722,13 @@ def detect_clusters(
         title = html.unescape(e.get("title") or "").strip()
         if NOISE_TITLE_RE.search(title):
             continue
-        plain = strip_html(e.get("content") or "")
+        raw_content = e.get("content") or ""
+        plain = strip_html(raw_content)
         if plain.lower() in ("comments", "commenti"):
             plain = ""
         ts = parse_iso_ts(e.get("published_at") or "")
         url = (e.get("url") or "").strip()
+        cu = ds.canonical_url(url)
         feed = html.unescape(((e.get("feed") or {}).get("title") or "RSS")).strip()
         item_lang = "it" if is_italian_article({"feed": feed, "url": url, "title": title, "plain": plain}) else "en"
         items.append({
@@ -645,7 +739,8 @@ def detect_clusters(
             "plain": plain,
             "chars": len(plain),
             "url": url,
-            "canonical_url": ds.canonical_url(url),
+            "canonical_url": cu,
+            "out_urls": extract_outbound_urls(raw_content, cu),
             "published_at": e.get("published_at") or "",
             "ts": ts,
             "vec": vecs[eid],
@@ -656,13 +751,17 @@ def detect_clusters(
 
     items.sort(key=lambda x: x["ts"], reverse=True)
     ent_df: Counter[str] = Counter()
+    url_df: Counter[str] = Counter()
     for it in items:
         for ent in it["ents"]:
             ent_df[ent] += 1
+        for ou in it["out_urls"]:
+            url_df[ou] += 1
 
     max_gap_sec = max_days * 86400.0
     n = len(items)
-    edges: list[tuple[float, int, int]] = []
+    edges: list[tuple[float, int, int, bool]] = []
+    gray_candidates: list[tuple[float, int, int]] = []
 
     for i in range(n):
         ai = items[i]
@@ -675,16 +774,34 @@ def detect_clusters(
             if tsi and aj["ts"] and (tsi - aj["ts"]) > max_gap_sec:
                 break
             sim = dot_vec(vi, aj["vec"])
-            if sim < 0.59:
+            if sim < 0.48:
                 continue
             gap_days = abs(tsi - aj["ts"]) / 86400.0 if (tsi and aj["ts"]) else 0.0
+            diff_feed = (ai["feed"] != aj["feed"])
+
+            # Shared primary source / direct citation graph match
+            has_shared_ref = False
+            if diff_feed and gap_days <= 14.0:
+                if ai["canonical_url"] and ai["canonical_url"] in aj["out_urls"]:
+                    has_shared_ref = True
+                elif aj["canonical_url"] and aj["canonical_url"] in ai["out_urls"]:
+                    has_shared_ref = True
+                else:
+                    common_out = ai["out_urls"] & aj["out_urls"]
+                    if any(url_df[u] <= 4 for u in common_out):
+                        has_shared_ref = True
+            if has_shared_ref:
+                edges.append((max(sim, 0.72), i, j, True))
+                continue
+
+            if sim < 0.54:
+                continue
             shared_ents = ai["ents"] & aj["ents"]
             rare_sh = {ent for ent in shared_ents if ent_df[ent] <= 8 and len(ent) >= 4}
             t_union = ai["ttoks"] | aj["ttoks"]
             t_jacc = (len(ai["ttoks"] & aj["ttoks"]) / len(t_union)) if t_union else 0.0
             same_hn = (ai["feed"].lower() == "hacker news" and aj["feed"].lower() == "hacker news")
             is_xl = (ai["lang"] != aj["lang"])
-            diff_feed = (ai["feed"] != aj["feed"])
             if same_hn:
                 is_match = (
                     (sim >= 0.78)
@@ -708,14 +825,45 @@ def detect_clusters(
                     or (sim >= 0.62 and len(rare_sh) >= 2 and not diff_feed and gap_days <= 5.0)
                 )
             if is_match:
-                edges.append((sim, i, j))
+                edges.append((sim, i, j, False))
+            elif diff_feed and 0.54 <= sim < 0.60 and len(rare_sh) >= 2 and gap_days <= 7.0:
+                gray_candidates.append((sim, i, j))
+
+    # Optional Gray-Zone LLM Judge for borderline high-signal multi-outlet pairs (0.54 <= sim < 0.60)
+    if gray_candidates and (gray_zone_judge is not None or use_llm_gray_zone):
+        gray_candidates.sort(key=lambda x: x[0], reverse=True)
+        top_gray = gray_candidates[:25]
+        if gray_zone_judge is not None:
+            for sim, i, j in top_gray:
+                ans = (gray_zone_judge(_build_gray_zone_prompt(items[i], items[j])) or "").strip().upper()
+                if ans.startswith("YES"):
+                    edges.append((max(sim, 0.66), i, j, True))
+        else:
+            print(f"[gray-zone] Judging {len(top_gray)} borderline multi-outlet pair(s) via Qwen3.5-4B ...", flush=True)
+            accepted = 0
+            try:
+                with ManagedLlamaServer(
+                    STAGE1_MODEL,
+                    GEN_PORT,
+                    ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "2048", "--parallel", "1", "--reasoning", "off"],
+                    "gray_zone_judge",
+                ) as j_srv:
+                    sys_j = "You are a strict news deduplication classifier. Reply with a single word: YES or NO."
+                    for sim, i, j in top_gray:
+                        ans, _ = j_srv.chat(sys_j, _build_gray_zone_prompt(items[i], items[j]), max_tokens=6, temp=0.0)
+                        if ans.strip().upper().startswith("YES"):
+                            edges.append((max(sim, 0.66), i, j, True))
+                            accepted += 1
+                print(f"[gray-zone] Accepted {accepted}/{len(top_gray)} borderline pair(s) (server unloaded).", flush=True)
+            except Exception as exc:
+                print(f"[gray-zone] Judge skipped due to error: {exc}", flush=True)
 
     edges.sort(key=lambda x: x[0], reverse=True)
     cluster_of = [-1] * n
     clusters_idx: list[list[int]] = []
     centroids: list[array.array] = []
 
-    for sim, i, j in edges:
+    for sim, i, j, verified in edges:
         ci, cj = cluster_of[i], cluster_of[j]
         if ci == -1 and cj == -1:
             cid = len(clusters_idx)
@@ -726,7 +874,7 @@ def detect_clusters(
         elif ci != -1 and cj == -1:
             c_ents = set().union(*(items[k]["ents"] for k in clusters_idx[ci]))
             rsh = {ent for ent in (items[j]["ents"] & c_ents) if ent_df[ent] <= 8 and len(ent) >= 4}
-            thr = 0.59 if rsh else 0.64
+            thr = 0.48 if verified else (0.59 if rsh else 0.64)
             if len(clusters_idx[ci]) < 15 and dot_vec(items[j]["vec"], centroids[ci]) >= thr:
                 clusters_idx[ci].append(j)
                 centroids[ci] = mean_vec([items[k]["vec"] for k in clusters_idx[ci]])
@@ -734,7 +882,7 @@ def detect_clusters(
         elif ci == -1 and cj != -1:
             c_ents = set().union(*(items[k]["ents"] for k in clusters_idx[cj]))
             rsh = {ent for ent in (items[i]["ents"] & c_ents) if ent_df[ent] <= 8 and len(ent) >= 4}
-            thr = 0.59 if rsh else 0.64
+            thr = 0.48 if verified else (0.59 if rsh else 0.64)
             if len(clusters_idx[cj]) < 15 and dot_vec(items[i]["vec"], centroids[cj]) >= thr:
                 clusters_idx[cj].append(i)
                 centroids[cj] = mean_vec([items[k]["vec"] for k in clusters_idx[cj]])
@@ -833,15 +981,41 @@ def build_sources_block(prompt_items: list[dict[str, Any]], max_total_chars: int
     return "\n\n---\n\n".join(blocks)
 
 
+def _has_highres_img(raw_html: str) -> bool:
+    if not raw_html:
+        return False
+    for m in re.finditer(r"<img\b[^>]*\bsrc=['\"](https?://[^'\"]+)['\"]", raw_html, re.I):
+        u = m.group(1).lower()
+        if ds._BAD_IMG_RE.search(u):
+            continue
+        if re.search(r"(/240/|/144/|[?&](?:w|width)=(?:140|150|180|200|240)\b)", u):
+            continue
+        return True
+    return False
+
+
 def ensure_full_text_for_cluster(mf: krs.MinifluxClient, cluster: dict[str, Any]) -> None:
+    img_only_fetches = 0
     for it in cluster["items"]:
-        if it["chars"] < 700 and it["url"]:
+        if not it.get("url"):
+            continue
+        raw_html = it.get("raw_html") or (it.get("entry") or {}).get("content") or ""
+        needs_text = it["chars"] < 700
+        needs_img = (not needs_text) and (img_only_fetches < 4) and (not _has_highres_img(raw_html))
+        if needs_text or needs_img:
+            if needs_img:
+                img_only_fetches += 1
             try:
-                rich_html, _ = krs.enrich_entry_content(mf, it["entry"], fetch_full=True)
+                rich_html, extra_hero = krs.enrich_entry_content(mf, it["entry"], fetch_full=True)
+                if extra_hero:
+                    it["extra_hero"] = extra_hero
                 plain = strip_html(rich_html)
                 if len(plain) > it["chars"] + 150:
                     it["plain"] = plain
                     it["chars"] = len(plain)
+                    it["raw_html"] = rich_html
+                elif rich_html and not _has_highres_img(raw_html) and _has_highres_img(rich_html):
+                    it["raw_html"] = rich_html
             except Exception:
                 pass
 
@@ -985,7 +1159,12 @@ def handle_late_arrivals(
     for r in pub_rows:
         lts = parse_iso_ts(r["last_article_at"] or r["updated_at"])
         if now_ts - lts <= max_days * 86400.0:
-            active_pub.append((r, bytes_to_vec(r["centroid"]), _cluster_row_entities(r), lts))
+            try:
+                smeta_r = json.loads(r["source_meta_json"] or "[]")
+            except Exception:
+                smeta_r = []
+            c_urls = {ds.canonical_url(m.get("url") or "") for m in smeta_r if ds.canonical_url(m.get("url") or "")}
+            active_pub.append((r, bytes_to_vec(r["centroid"]), _cluster_row_entities(r), lts, c_urls))
     if not active_pub:
         return entries, [], []
 
@@ -1050,13 +1229,20 @@ def handle_late_arrivals(
         v = vecs[eid]
         e_ts = parse_iso_ts(e.get("published_at") or "")
         e_ents = entry_ents.get(eid, set())
+        e_out_urls = extract_outbound_urls(e.get("content") or "", cu)
         best_sim = 0.0
         best_row = None
-        for r, cent, c_ents, lts in active_pub:
+        for r, cent, c_ents, lts, c_urls in active_pub:
             gap_days = abs(e_ts - lts) / 86400.0 if (e_ts and lts) else 0.0
             if gap_days > 14.0:
                 continue
             sim = dot_vec(v, cent)
+            cites_cluster = bool(e_out_urls & c_urls)
+            if cites_cluster and sim >= 0.50:
+                if sim > best_sim:
+                    best_sim = sim
+                    best_row = r
+                continue
             if sim < 0.67:
                 continue
             rare_sh = {ent for ent in (e_ents & c_ents) if ent_df[ent] <= 10 and len(ent) >= 4}
@@ -1075,7 +1261,7 @@ def handle_late_arrivals(
 
     digest_ids = today_digest_entry_ids()
     update_jobs: list[dict[str, Any]] = []
-    for r, old_cent, _, _ in active_pub:
+    for r, old_cent, _, _, _ in active_pub:
         cid = r["cluster_id"]
         new_es = matched_by_cid.get(cid)
         if not new_es:
@@ -1203,8 +1389,12 @@ def run_pipeline(
         print(f"[scan] Unread entries (excluding Dossier feed #{dossier_feed_id}): {len(unread)}", flush=True)
 
         vecs = compute_and_cache_embeddings(conn, unread)
+        if not dry_run:
+            pruned = prune_old_embeddings(conn, keep_days=45)
+            if pruned:
+                print(f"[maintenance] Pruned {pruned} stale unreferenced embedding(s) (>45d).", flush=True)
         remaining, update_jobs, silent_dups = handle_late_arrivals(conn, mf, unread, vecs, dry_run=dry_run)
-        detected = detect_clusters(remaining, vecs)
+        detected = detect_clusters(remaining, vecs, use_llm_gray_zone=not dry_run)
 
         now_ts = time.time()
         debounce_sec = 25 * 60

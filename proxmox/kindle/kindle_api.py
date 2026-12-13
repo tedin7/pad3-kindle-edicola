@@ -101,7 +101,7 @@ def ask_llm(mode: str, text: str, question: str = "", title: str = "") -> tuple[
     return (
         False,
         "AI Assistant non ancora configurato.\n\n"
-        "Apri sul telefono:\nhttps://<your-host>:8445/save\n"
+        f"Apri sul telefono:\n{os.environ.get('PUBLIC_SAVE_URL', 'https://your-server.tailnet.ts.net:8445/save')}\n"
         "e incolla la tua GEMINI_API_KEY (o OPENAI_API_KEY) nel riquadro 'AI Assistant' (salvata cifrata/locale su Proxmox).",
     )
 
@@ -170,6 +170,24 @@ def render_save_page() -> str:
     hl_files = sorted([p.name for p in hl_dir.glob("*.md") if p.name != "INDEX.md"], reverse=True)[:10] if hl_dir.is_dir() else []
     hl_html = "".join(f"<li>{html.escape(n[:-3])}</li>" for n in hl_files) or "<li>Nessuna evidenziazione archiviata ancora.</li>"
 
+    try:
+        st = ds.build_status_payload()
+    except Exception:
+        st = {"clusters_published": 0, "clusters_24h": 0, "duplicates_removed": 0, "recent": []}
+    dos_rows = []
+    for d in (st.get("recent") or [])[:10]:
+        cid = html.escape(str(d.get("cluster_id") or ""))
+        dtitle = html.escape(str(d.get("title") or "Dossier"))
+        nsrc = int(d.get("sources_count") or 0)
+        feeds_s = html.escape(", ".join(d.get("feeds") or []))
+        dos_rows.append(
+            f'<li class="ditem"><div><a href="/dossier/{cid}" target="_blank">{dtitle}</a>'
+            f'<div class="dsub">{nsrc} fonti · {feeds_s}</div></div>'
+            f'<button class="mini" onclick="undoDossier(\'{cid}\')">Undo</button></li>'
+        )
+    dos_html = "".join(dos_rows) or "<li>Nessun dossier pubblicato ancora.</li>"
+    dos_stats = f"{st.get('clusters_published', 0)} dossier · +{st.get('clusters_24h', 0)} ultime 24h · -{st.get('duplicates_removed', 0)} duplicati"
+
     return f"""<!DOCTYPE html>
 <html lang="it">
 <head>
@@ -184,11 +202,16 @@ def render_save_page() -> str:
   input, select {{ width: 100%; box-sizing: border-box; padding: 0.7rem; border-radius: 9px; border: 1px solid #384158; background: #10131a; color: #fff; font-size: 0.95rem; margin-bottom: 0.75rem; }}
   button {{ width: 100%; padding: 0.78rem; border: 0; border-radius: 10px; font-weight: 600; font-size: 0.95rem; cursor: pointer; background: #5a8dee; color: #fff; margin-top: 0.25rem; }}
   button.sec {{ background: #2c3549; }}
+  button.mini {{ width: auto; padding: 0.35rem 0.65rem; font-size: 0.78rem; background: #3b2832; color: #ffb3c1; margin: 0; flex-shrink: 0; }}
   .row {{ display: flex; gap: 0.6rem; }}
   .row button {{ flex: 1; }}
   pre {{ background: #0d1016; border: 1px solid #2a3142; padding: 0.75rem; border-radius: 9px; white-space: pre-wrap; font-size: 0.82rem; color: #a9d1ff; min-height: 1.5rem; }}
-  .pill {{ display: inline-block; padding: 0.18rem 0.55rem; border-radius: 99px; font-size: 0.75rem; background: #26324a; color: #9fc2ff; }}
+  .pill {{ display: inline-block; padding: 0.18rem 0.55rem; border-radius: 99px; font-size: 0.75rem; background: #26324a; color: #9fc2ff; margin-right: 0.25rem; }}
   ul {{ padding-left: 1.2rem; font-size: 0.88rem; color: #c4cedf; }}
+  ul.dlist {{ list-style: none; padding-left: 0; margin: 0.6rem 0 0; }}
+  li.ditem {{ display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.5rem 0; border-top: 1px solid #262d3f; }}
+  li.ditem a {{ color: #d8e6ff; text-decoration: none; font-weight: 500; }}
+  .dsub {{ font-size: 0.76rem; color: #8c9bb5; margin-top: 0.15rem; }}
 </style>
 </head>
 <body>
@@ -208,6 +231,15 @@ def render_save_page() -> str:
       <button class="sec" onclick="callApi('/sync', {{}})">Sync RSS ora</button>
       <button class="sec" onclick="callApi('/daily', {{}})">Genera Edizione Oggi</button>
     </div>
+  </div>
+
+  <div class="card">
+    <label>Dossier AI · {html.escape(dos_stats)}</label>
+    <div class="row">
+      <button class="sec" onclick="callApi('/clusters/run', {{limit: 8}})">Cerca nuovi Dossier</button>
+      <button class="sec" onclick="callApi('/clusters/consolidate', {{limit: 5}})">Consolida frammentati</button>
+    </div>
+    <ul class="dlist">{dos_html}</ul>
   </div>
 
   <div class="card">
@@ -240,6 +272,10 @@ async function callApi(path, body) {{
     const txt = await r.text();
     out.textContent = txt;
   }} catch (e) {{ out.textContent = 'Errore: ' + e; }}
+}}
+function undoDossier(cid) {{
+  if (!confirm('Ripristinare gli articoli originali del dossier ' + cid + '?')) return;
+  callApi('/clusters/undo', {{cluster_id: cid}});
 }}
 function sendUrl() {{
   const url = document.getElementById('url').value.trim();
@@ -346,6 +382,12 @@ class Handler(BaseHTTPRequestHandler):
                 cmd = ["/srv/kindle/venv/bin/python", "/srv/kindle/kindle_clusters.py", "run", "--limit", str(limit)]
                 if body.get("force"):
                     cmd.append("--force")
+                subprocess.Popen(cmd)
+                self._send_json(202, {"ok": True, "started": True, "limit": limit})
+            elif self.path == "/clusters/consolidate":
+                import subprocess
+                limit = int(body.get("limit", 5))
+                cmd = ["/srv/kindle/venv/bin/python", "/srv/kindle/kindle_clusters.py", "consolidate", "--limit", str(limit)]
                 subprocess.Popen(cmd)
                 self._send_json(202, {"ok": True, "started": True, "limit": limit})
             elif self.path == "/clusters/undo":
