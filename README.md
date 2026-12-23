@@ -4,6 +4,8 @@ Self-hosted, bidirectional **RSS Knowledge OS** for **Kindle (KOReader)** + **Mi
 
 > **Open-source & compliance note:** This repository contains **only** original Lua plugins/patches, Python sync/API scripts, and shell tooling. It contains no proprietary Amazon/Kindle firmware or binaries, no DRM circumvention tools, and no personal credentials, keys, or hostnames.
 
+**Related:** [koreader-server-dashboard](https://github.com/tedin7/koreader-server-dashboard), a KOReader plugin that shows the live status of a Linux server on the same Kindle.
+
 ---
 
 ## Highlights
